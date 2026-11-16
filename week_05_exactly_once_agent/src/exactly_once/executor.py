@@ -1,0 +1,101 @@
+"""The guarded executor: one idempotency key per intended write (D4, D6 to D8).
+
+guard=True (the default):
+  * the key is a hash of the run id, the tool and its canonical arguments, so
+    the model asking for the same write twice gets the journalled result back
+    instead of a second side effect (D7);
+  * a timeout is retried with the same key, so a retry after a commit is
+    deduplicated by the service (D5);
+  * if every attempt times out the outcome is `unknown` and the write is never
+    sent again in this run (at most once beats a guessed retry, D8).
+
+guard=False is the naive baseline that the controls compare against: no key,
+blind retries, no journal lookup.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import dataclass
+from typing import Any
+
+from .journal import DONE, FAILED, UNKNOWN, ActionJournal
+from .service import OpsDesk, ServiceError, ServiceTimeout
+
+DEFAULT_MAX_RETRIES = 2
+
+
+def canonical(args: dict[str, Any]) -> str:
+    return json.dumps(args, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def action_key(run_id: str, tool: str, args: dict[str, Any]) -> str:
+    digest = hashlib.sha256(f"{run_id}|{tool}|{canonical(args)}".encode()).hexdigest()
+    return digest[:16]
+
+
+@dataclass
+class Outcome:
+    ok: bool
+    text: str
+    status: str
+    key: str
+    deduped: bool = False
+
+
+class Executor:
+    def __init__(self, service: OpsDesk, journal: ActionJournal, run_id: str = "run-1",
+                 guard: bool = True, max_retries: int = DEFAULT_MAX_RETRIES):
+        self.service = service
+        self.journal = journal
+        self.run_id = run_id
+        self.guard = guard
+        self.max_retries = max_retries
+        self.deduped = 0   # repeated writes answered from the journal
+        self.retries = 0   # extra attempts after a timeout
+        self.replayed = 0  # attempts the service answered from its key store
+        self._calls = 0
+
+    def write(self, tool: str, args: dict[str, Any]) -> Outcome:
+        self._calls += 1
+        if self.guard:
+            key = action_key(self.run_id, tool, args)
+            prev = self.journal.find(key)
+            if prev is not None and prev.status == DONE:
+                self.deduped += 1
+                return Outcome(True, f"{tool} already done as {prev.ref}: "
+                               f"{canonical(prev.result or {})} (same write, not repeated)",
+                               DONE, key, deduped=True)
+            if prev is not None and prev.status == UNKNOWN:
+                self.deduped += 1
+                return Outcome(False, f"{tool} {prev.ref} has an unknown outcome; it may "
+                               "already have been applied, so it is not sent again",
+                               UNKNOWN, key, deduped=True)
+        else:
+            key = f"unguarded-{self._calls:03d}"
+        action = self.journal.begin(key, tool, args)
+        send_key = key if self.guard else None
+        for attempt in range(1 + self.max_retries):
+            self.journal.attempt(action)
+            try:
+                result = self.service.write(tool, args, send_key)
+            except ServiceTimeout as exc:
+                if attempt < self.max_retries:
+                    self.retries += 1
+                    continue
+                self.journal.settle(action, UNKNOWN, error=str(exc))
+                return Outcome(False, f"{tool} {action.ref}: {exc} after "
+                               f"{action.attempts} attempt(s); outcome unknown, it may "
+                               "already have been applied. Do not repeat it.", UNKNOWN, key)
+            except ServiceError as exc:
+                self.journal.settle(action, FAILED, error=str(exc))
+                return Outcome(False, f"{tool} {action.ref} failed: {exc} "
+                               "(nothing was applied)", FAILED, key)
+            if result.pop("replayed", False):
+                self.replayed += 1
+            self.journal.settle(action, DONE, result)
+            note = f" after {action.attempts} attempts" if action.attempts > 1 else ""
+            return Outcome(True, f"{tool} done as {action.ref}{note}: {canonical(result)}",
+                           DONE, key)
+        raise AssertionError("unreachable")

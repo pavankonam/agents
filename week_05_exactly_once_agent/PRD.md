@@ -1,0 +1,53 @@
+# PRD: Exactly Once Agent
+
+**Week:** 05 (2026-11-16 to 2026-11-22)
+**Stack:** Python 3.10+, Ollama (local, free), standard library only
+
+## 1. Why this project
+
+The research pass on 2026-11-16 (news of 2026-11-09 to 2026-11-16) kept circling one failure: an agent that **does** things can do them **twice**.
+
+* A developer report (2026-11-16) says approved MCP write actions in OpenAI's Responses API can execute twice when a response continues with a hosted read, which breaks idempotency in agent workflows.
+* AT&T (2026-11-15) runs nearly 500 autonomous workflows in production and keeps humans in the loop until accuracy is in the mid to high 90s; digna (2026-11-15) stresses logging and checking answers against source records.
+* Automattic's Spacefast (2026-11-10) lets agents publish apps with rollbacks and approval checks for sensitive actions; AWS AgentCore (2026-11-12) adds gateway fallback and Step Functions as callable tools, where retries are routine.
+* The practitioner writing around it (idempotent operations for agents, MCP tool idempotency for safe retry, "your agent can ask permission and still run twice") converges on the same fixes: idempotency keys, a write ahead journal, and never blindly retrying an ambiguous write.
+
+This project builds a small operations agent for a local model that does a multi step follow up on a simulated ops desk (create a ticket, comment, post a notice, set a status) while the network injects faults. **Every intended write must take effect exactly once**, checked by code from the service's own effect list. Week 01 controlled which tools an agent may call, week 02 what it loads, week 03 whether it finished the job, week 04 whether what it says is backed by what it saw; week 05 asks whether what it **did** happened **once**.
+
+Sources: [AI agent news, week of 2026-11-16](https://aiagentstore.ai/ai-agent-news/this-week), [How to design idempotent operations for AI agents](https://www.fast.io/resources/ai-agent-idempotent-operations/), [MCP tool idempotency for safe retry](https://dev.to/jeff_pdc/mcp-tool-idempotency-for-safe-retry-blp).
+
+## 2. Goals
+
+1. A simulated ops desk with idempotency keys and injectable faults (lost before commit, lost after commit, refused), whose effect list is the ground truth.
+2. A journal that records each intended write before it is sent, and an executor that retries timeouts with the same key and never resends an ambiguous write.
+3. Approvals bound to one exact action, consumed once, so an approved write cannot run twice or with changed arguments.
+4. Crash and resume from the journal file, reconciling unsettled writes before anything is sent again.
+5. Writes to services without keys: probe by reading back, or stay at most once and escalate.
+6. An eval over seeded fault schedules that compares the guard against the naive baseline.
+
+## 3. Non goals
+
+* No real ticketing, chat or pager service. The desk is in process.
+* No distributed transactions or two phase commit across services.
+* No cloud or paid LLM APIs.
+
+## 4. Users
+
+An engineer who wants a local model to run follow up chores after an incident and needs to know that a flaky network will not open two tickets or page someone twice.
+
+## 5. Daily milestones
+
+* [x] **Day 1 (Mon 11/16):** Research, PRD, decision log, flow, quiz. `OpsDesk` service (tickets, comments, notices, statuses; idempotency key store; faults per tool attempt: `timeout_before`, `timeout_after`, `error`), `ActionJournal` (intent before send, attempt, done, failed, unknown; JSONL file and `load`), guarded `Executor` (key from run id, tool and canonical arguments; same key retries; repeated write answered from the journal; unknown never resent) and the naive unguarded baseline, `outage_followup` scenario with four expected effects chained by the new ticket id, verdict from the effect list (missing, duplicate, unexpected), agent loop, CLI (`list`, `check`, `run --fake --control --fault --no-guard --journal --json --record`), scripted reference and 8 controls with declared outcomes, quiz_model (3 fault plans live, plus controls in `--fake`), 48 tests.
+* [ ] **Day 2 (Tue 11/17):** Approvals bound to the action: sensitive writes need an approval whose token is the action key; a token is consumed once, a write whose arguments changed after approval is refused, and a continuation that replays an already approved call (the Responses API report) is answered from the journal. Approver is a policy object (auto, deny, scripted) so tests stay deterministic.
+* [ ] **Day 3 (Wed 11/18):** Crash and resume: crash injection after any journal event, `run --resume JOURNAL` rebuilds the journal, reconciles `intent` and `unknown` actions by reading the desk back before resending, and tells the model what is already done. Invariant test over every crash point: each expected effect exactly once.
+* [ ] **Day 4 (Thu 11/19):** Writes without keys: a `page_oncall` tool on a pager with no idempotency support; the executor probes by reading recent pages before a retry, and with no probe it stays at most once and reports an escalation instead of guessing.
+* [ ] **Day 5 (Fri 11/20):** Two more scenarios (a rollback announcement with a status chain, a multi team handoff with two tickets) and a grading rubric: completion, exactly once, unknown outcomes surfaced in the finish summary, steps over the reference.
+* [ ] **Day 6 (Sat 11/21):** Eval over seeded fault schedules: N seeds per scenario, guard on vs off, pass rate, duplicate and missing effect rates, unknowns; lines, JSON or Markdown; fixed exit codes.
+* [ ] **Day 7 (Sun 11/22):** Close out: `results/run_baseline.sh` for qwen3:4b, README results table, retro in decision.md, project closed in state.json.
+
+## 6. Success criteria
+
+* `python3 -m pytest -q` passes with the fake LLM, no Ollama needed.
+* `python3 quiz/quiz_model.py --fake` passes: the reference passes on every fault plan with each effect once, and every control ends exactly as declared, including the unguarded controls failing with a duplicate.
+* With the guard on, no fault plan in the tests or the eval ever produces a duplicated effect (checked every day).
+* A real qwen3:4b run recorded in `results/` before day 7 (carried over from the week 03 and week 04 retros).

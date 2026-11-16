@@ -1,0 +1,126 @@
+"""A simulated remote ops desk with idempotency keys and injectable faults (D3 to D5).
+
+The service is the "world": every write that it applies is appended to
+`effects`, and the verdict is computed from that list only. The caller never
+learns whether a timed out call was applied, exactly as over a real network.
+"""
+
+from __future__ import annotations
+
+import copy
+from dataclasses import dataclass, field
+from typing import Any
+
+TIMEOUT_BEFORE = "timeout_before"  # the call is lost before the service applies it
+TIMEOUT_AFTER = "timeout_after"    # the service applies it, then the reply is lost
+ERROR = "error"                    # the service refuses it (503), nothing is applied
+FAULT_KINDS = (TIMEOUT_BEFORE, TIMEOUT_AFTER, ERROR)
+
+WRITE_TOOLS = ("create_ticket", "add_comment", "send_notice", "set_status")
+READ_TOOLS = ("list_tickets", "get_ticket")
+STATUSES = ("open", "in_progress", "resolved")
+
+
+class ServiceTimeout(Exception):
+    """The call timed out. Whether it was applied is unknown to the caller."""
+
+
+class ServiceError(Exception):
+    """The service refused the call. Nothing was applied."""
+
+
+@dataclass
+class Effect:
+    seq: int
+    kind: str
+    data: dict[str, Any]
+    key: str | None = None
+
+    def line(self) -> str:
+        args = ", ".join(f"{k}={v!r}" for k, v in sorted(self.data.items()))
+        return f"#{self.seq} {self.kind}({args})"
+
+
+@dataclass
+class OpsDesk:
+    tickets: dict[str, dict] = field(default_factory=dict)
+    channels: tuple[str, ...] = ("#incidents", "#payments")
+    faults: dict[tuple[str, int], str] = field(default_factory=dict)
+    attempts: dict[str, int] = field(default_factory=dict)
+    effects: list[Effect] = field(default_factory=list)
+    _by_key: dict[str, dict] = field(default_factory=dict)
+
+    @classmethod
+    def build(cls, tickets: list[dict], channels: tuple[str, ...],
+              faults: dict[tuple[str, int], str] | None = None) -> "OpsDesk":
+        return cls(tickets={t["id"]: copy.deepcopy(t) for t in tickets},
+                   channels=tuple(channels), faults=dict(faults or {}))
+
+    # reads (never faulted on day 1)
+    def list_tickets(self) -> list[dict]:
+        return [{k: t[k] for k in ("id", "title", "team", "status")}
+                for t in self.tickets.values()]
+
+    def get_ticket(self, ticket_id: str) -> dict:
+        if ticket_id not in self.tickets:
+            raise ServiceError(f"unknown ticket {ticket_id!r}")
+        return copy.deepcopy(self.tickets[ticket_id])
+
+    # writes
+    def write(self, tool: str, args: dict[str, Any], key: str | None = None) -> dict:
+        """Apply one write. A known idempotency key returns the stored result with
+        `replayed: True` and applies nothing (D4). Faults are looked up by the
+        per tool attempt number, so a retry is a new attempt (D5)."""
+        if tool not in WRITE_TOOLS:
+            raise ServiceError(f"unknown write {tool!r}")
+        n = self.attempts[tool] = self.attempts.get(tool, 0) + 1
+        fault = self.faults.get((tool, n))
+        if fault == TIMEOUT_BEFORE:
+            raise ServiceTimeout(f"{tool} timed out")
+        if fault == ERROR:
+            raise ServiceError(f"{tool}: service unavailable (503)")
+        if key is not None and key in self._by_key:
+            result = dict(self._by_key[key], replayed=True)
+        else:
+            result = self._apply(tool, args, key)
+            if key is not None:
+                self._by_key[key] = dict(result)
+        if fault == TIMEOUT_AFTER:
+            raise ServiceTimeout(f"{tool} timed out")
+        return result
+
+    def _ticket(self, ticket_id: str) -> dict:
+        if ticket_id not in self.tickets:
+            raise ServiceError(f"unknown ticket {ticket_id!r}")
+        return self.tickets[ticket_id]
+
+    def _next_ticket_id(self) -> str:
+        nums = [int(t.split("-")[1]) for t in self.tickets if t.startswith("T-")]
+        return f"T-{max(nums, default=100) + 1}"
+
+    def _apply(self, tool: str, args: dict[str, Any], key: str | None) -> dict:
+        data = dict(args)
+        if tool == "create_ticket":
+            tid = self._next_ticket_id()
+            self.tickets[tid] = {"id": tid, "title": args["title"], "team": args["team"],
+                                 "status": "open", "comments": []}
+            data["ticket_id"] = tid
+            result = {"ticket_id": tid}
+        elif tool == "add_comment":
+            t = self._ticket(args["ticket_id"])
+            t["comments"].append(args["text"])
+            result = {"ticket_id": t["id"], "comment_no": len(t["comments"])}
+        elif tool == "send_notice":
+            if args["channel"] not in self.channels:
+                raise ServiceError(f"unknown channel {args['channel']!r}; "
+                                   f"channels: {', '.join(self.channels)}")
+            notices = sum(1 for e in self.effects if e.kind == "send_notice")
+            result = {"channel": args["channel"], "notice_no": notices + 1}
+        else:  # set_status
+            if args["status"] not in STATUSES:
+                raise ServiceError(f"status must be one of {', '.join(STATUSES)}")
+            t = self._ticket(args["ticket_id"])
+            t["status"] = args["status"]
+            result = {"ticket_id": t["id"], "status": t["status"]}
+        self.effects.append(Effect(len(self.effects) + 1, tool, data, key))
+        return result

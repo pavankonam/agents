@@ -1,0 +1,41 @@
+# Week 05: Exactly Once Agent
+
+An operations agent for a local model that runs an incident follow up on a simulated ops desk (create a ticket, comment, post a notice, set a status) while the network loses requests and replies. The question it answers: **did every write the agent meant to make happen exactly once?**
+
+* Every write gets an idempotency key from the run id, the tool and its canonical arguments.
+* The journal records the intent before the write is sent, then each attempt and the outcome (`done`, `failed`, `unknown`), optionally as a JSONL file.
+* Timeouts are retried with the same key, so a retry after a lost reply is deduplicated by the service. The model repeating a write gets the journalled result instead of a second effect. An ambiguous write is never sent again.
+* The verdict comes from the service's own list of applied effects, never from the model or the journal.
+* `--no-guard` runs the naive baseline (no keys, blind retries), which the controls show opening a second ticket and posting a second notice under the same faults.
+
+See [PRD.md](PRD.md) for the plan, [flow.md](flow.md) for the diagram and [decision.md](decision.md) for why.
+
+## Run it
+
+Requires Python 3.10+ and, for live runs, [Ollama](https://ollama.com) with a tool calling model.
+
+```bash
+ollama pull qwen3:4b
+cd week_05_exactly_once_agent
+PYTHONPATH=src python3 -m exactly_once check                 # is Ollama up and the model pulled?
+PYTHONPATH=src python3 -m exactly_once run                   # the model does the follow up
+PYTHONPATH=src python3 -m exactly_once run --fault create_ticket:1:timeout_after --journal /tmp/j.jsonl
+PYTHONPATH=src python3 -m exactly_once run --fault create_ticket:1:timeout_after --no-guard   # watch it duplicate
+```
+
+Without Ollama:
+
+```bash
+PYTHONPATH=src python3 -m exactly_once list                  # scenario and controls
+PYTHONPATH=src python3 -m exactly_once run --fake            # scripted reference
+PYTHONPATH=src python3 -m exactly_once run --control lost_outcome
+python3 -m pytest -q                                         # 48 tests, fake LLM
+python3 quiz/quiz_model.py --fake                            # 11 checks
+python3 quiz/quiz_model.py --record results/qwen3_4b.jsonl   # live quiz with the model
+```
+
+Fault spec: `tool:attempt:kind` with kind `timeout_before` (lost before it is applied), `timeout_after` (applied, reply lost) or `error` (503). Attempts count every call the service receives for that tool, retries included. Exit codes: 0 pass, 1 fail, 4 Ollama not ready.
+
+## Status
+
+Day 1 of 7: service, journal, guarded executor, one scenario, 8 controls, CLI, quiz. Next: approvals bound to one exact action (day 2).

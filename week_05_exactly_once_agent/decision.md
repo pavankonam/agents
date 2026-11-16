@@ -1,0 +1,93 @@
+# Decision Log: Exactly Once Agent
+
+Each entry: what was decided, why, and what else was considered. New entries are appended at the bottom.
+
+## D1. Project topic: an operations agent whose writes must land exactly once (2026-11-16)
+
+**Decision:** Build an agent that does a multi step follow up on a simulated ops desk under injected network faults, graded on whether every intended write took effect exactly once.
+**Why:** The freshest item in the week's news was a report of approved MCP writes executing twice in a hosted agent API, and the practitioner advice around it (idempotency keys, a journal, no blind retries) is concrete and testable on a laptop. It is also the next step in the series: weeks 01 to 04 checked what an agent may call, loads, finished and claims; none checked whether its side effects happened once.
+**Alternatives:** Agent identity through DNS records (Linux Foundation ANS; mostly PKI plumbing, little a local model does), routing routine tool calls to a smaller model (Gemini 4 Hydrogen; interesting, but the measurement is latency and cost, which a 4B local model does not show well), formal proofs with an agent (AlphaProof Code; far beyond 7 days).
+
+## D2. Same stack as weeks 01 to 04 (2026-11-16)
+
+**Decision:** Python 3.10+, standard library only, Ollama over HTTP with native tool calling, default model `qwen3:4b` (`EXACTLY_ONCE_MODEL` overrides it).
+**Why:** Nothing this week needs a dependency, and the tests must run anywhere.
+**Alternatives:** SQLite for the journal (a JSONL file is enough and readable in a diff; revisit if day 3 resume needs queries).
+
+## D3. The world is a simulated service with an effect list (2026-11-16)
+
+**Decision:** `OpsDesk` holds tickets and channels and appends one `Effect` for every write it applies. Reads (`list_tickets`, `get_ticket`) never fault on day 1.
+**Why:** "Exactly once" is a property of the world, not of the agent's log, so the ground truth must be what the service applied. An in process service makes faults deterministic.
+**Alternatives:** Grading from the journal (it is the thing under test, so it cannot also be the judge), a real local HTTP server (adds sockets and ports, nothing more to learn).
+
+## D4. The service honours idempotency keys (2026-11-16)
+
+**Decision:** A write sent with a key the service has seen returns the stored result (marked `replayed` for the executor, stripped before the model sees it) and applies nothing.
+**Why:** This is how real APIs make retries safe (payment and ticketing APIs accept an idempotency key header). Without service side support a client can only choose between at least once and at most once; day 4 covers that case on purpose.
+**Alternatives:** Client side dedupe only (cannot tell "lost before" from "lost after").
+
+## D5. Faults are keyed by tool and attempt number (2026-11-16)
+
+**Decision:** `faults[(tool, n)]` is one of `timeout_before` (nothing applied), `timeout_after` (applied, reply lost) and `error` (503, nothing applied). The attempt counter counts every call the service receives for that tool, retries included.
+**Why:** Counting attempts lets a plan say "the first reply is lost, the retry works" or "all three replies are lost", which are exactly the cases that separate a safe retry from a duplicate. `timeout_after` is the dangerous one: the caller cannot tell it from `timeout_before`.
+**Alternatives:** Random faults with a probability (day 6 eval adds seeded schedules on top of this), faults per action key (would hide the fact that the unguarded retry is a new request).
+
+## D6. The journal records the intent before the write is sent (2026-11-16)
+
+**Decision:** `ActionJournal.begin` writes an `intent` event (key, tool, arguments) before the first attempt, then one `attempt` event per try and a final `done`, `failed` or `unknown`. With a path, each event is appended to a JSONL file and flushed; `ActionJournal.load` rebuilds the state.
+**Why:** If the process dies between sending and recording, the intent line is the only evidence that a write may have happened. Recording after the call would lose exactly the dangerous case. The file is the base for day 3 resume.
+**Alternatives:** Record only results (loses in flight writes), one JSON document rewritten each time (a crash mid write corrupts all of it).
+
+## D7. The key is a hash of run id, tool and canonical arguments (2026-11-16)
+
+**Decision:** `action_key = sha256("run_id|tool|canonical_json(args)")[:16]`, with arguments stripped of surrounding whitespace and sorted. With the guard on, a write whose key is already `done` in the journal is answered from the journal ("already done as act_003, not repeated") and nothing is sent.
+**Why:** Models repeat themselves: they re-issue a call after a long context, or a continuation replays an earlier call. A key derived from the content catches that, where a key per step would not. Including the run id means the same notice in a later run is a new action.
+**Alternatives:** A random key per call (only makes retries safe, not model repeats), a key the model supplies (a small model will not keep it stable). The cost: a deliberately identical second write in one run is refused; the follow up tasks never need one, and the model can change the text if it really means a second notice.
+
+## D8. An ambiguous write is never sent again (2026-11-16)
+
+**Decision:** A timeout is retried with the same key up to `max_retries` (2) times. If every attempt times out, the action is settled `unknown`, the model is told it may already have been applied and must not be repeated, and a later identical request is refused from the journal. A refused write (`error`) is `failed` and may be asked again; it reuses its journal entry and key.
+**Why:** After repeated lost replies the client does not know what happened. Resending would rely on the service still holding the key; the safe default for an agent is at most once plus a visible unknown that day 3 reconciles by reading the world back. A 503 is a clear "nothing happened", so trying again is safe.
+**Alternatives:** Retry forever (hangs a run on a dead service), treat unknown as failed (invites the duplicate the project exists to prevent).
+
+## D9. LLM client copied from week 04 (2026-11-16)
+
+**Decision:** `llm.py` is week 04's file with the environment variable renamed: `OllamaClient` (stdlib HTTP, optional seed), `check_ollama` preflight, `FakeClient`.
+**Why:** Each week stays self contained and runnable on its own (same reason as week 03 D6 and week 04 D6).
+**Alternatives:** A shared package across weeks (couples old projects to new changes).
+
+## D10. The verdict comes from the effect list only (2026-11-16)
+
+**Decision:** A run passes when it ended with `finish` and `check_effects` finds every expected effect exactly once, no expected effect twice and no unexpected effect.
+**Why:** The model's summary can claim anything, and the journal is the mechanism under test. The service's list of applied writes is the only neutral record.
+**Alternatives:** Compare the final ticket state (would miss two identical notices, since notices leave no state to compare).
+
+## D11. Expected effects match by substring, chained through the new ticket id (2026-11-16)
+
+**Decision:** An `Expected(kind, match)` lists fields and case insensitive substrings; `$new` stands for the id of the first `create_ticket` effect that matches the scenario's create spec. An effect that matches no spec is `unexpected`; a spec matched twice is a duplicate.
+**Why:** A model will phrase titles and notices its own way, so exact strings would fail correct runs. Binding `$new` to the first created ticket means a second ticket from a blind retry counts as a duplicate create, and comments on the wrong ticket are unexpected.
+**Alternatives:** A model judge for matching (non deterministic, and the point is a check by code).
+
+## D12. One run object routes every call; writes only through the executor (2026-11-16)
+
+**Decision:** `Run.call` validates arguments against the tool schema (strings only, required fields, the status enum, whitespace stripped), answers reads from the service, sends writes through the `Executor` and ends on `finish`, on a step limit (12) or when the model answers in text (`no_finish`). Tool errors go back to the model as `error: ...`.
+**Why:** Same loop shape as weeks 03 and 04, so every week's agent is comparable. Stripping before hashing makes `"#incidents "` and `"#incidents"` the same action.
+**Alternatives:** Letting the model call the service directly with its own retries (the naive baseline, kept as `guard=False`).
+
+## D13. Controls declare their full outcome, including the naive baseline (2026-11-16)
+
+**Decision:** Eight scripted controls, each with an `Expect` (passed, end reason, deduped, retries, replayed, unknown, number of duplicated effects): `text_only`, `repeat_write`, `retry_after_commit`, `retry_before_commit`, `service_error`, `lost_outcome` and two unguarded controls with the same faults that must fail with a duplicate.
+**Why:** A guard that is never shown failing without it proves nothing. Pairing `retry_after_commit` with `unguarded_retry`, and `repeat_write` with `unguarded_repeat`, shows the faults are real and the guard is what stops the duplicate.
+**Alternatives:** Only positive controls (cannot catch a fault plan that silently does nothing).
+
+## D14. CLI with fault flags and a journal file (2026-11-16)
+
+**Decision:** `python3 -m exactly_once list | check | run`, where `run` takes `--fake`, `--control NAME`, `--fault tool:attempt:kind` (repeatable), `--no-guard`, `--journal PATH`, `--json`, `--record PATH`. Exit codes: 0 pass, 1 fail, 4 Ollama not ready.
+**Why:** Anyone can reproduce any control or fault plan by hand, with or without a model, and watch the journal file grow.
+**Alternatives:** Fault plans only in code (hard to try a new one).
+
+## D15. `replayed` counts only the replays the executor saw (2026-11-16)
+
+**Decision:** The executor counts a replay when a successful reply carries the service's `replayed` mark. In `lost_outcome` the service replays twice but both replies are lost, so the count is 0 and the control declares 0.
+**Why:** The counter reports what the agent side could know. The quiz first expected 2 and the run disagreed; the run was right, because a replay whose reply never arrives is invisible to the caller, which is the whole problem with `timeout_after`.
+**Alternatives:** Reading the count from the service (mixes ground truth into the agent's own metrics).
