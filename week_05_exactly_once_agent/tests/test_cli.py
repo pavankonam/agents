@@ -46,3 +46,12 @@ def test_check_reports_unreachable_ollama(monkeypatch):
     monkeypatch.setattr(cli, "check_ollama", lambda model: (False, "not reachable"))
     assert run("check") == (4, "not reachable\n")
     assert run("run")[0] == 4
+
+
+def test_run_with_approver_flags():
+    code, text = run("run", "--fake", "--approver", "auto")
+    assert code == 0 and "approvals: asked 2, denied 0, refused 0" in text
+    code, text = run("run", "--fake", "--approver", "deny")
+    assert code == 1 and "missing: send_notice" in text and "denied by deny" in text
+    code, text = run("run", "--control", "unguarded_approved_replay")
+    assert code == 1 and "approved earlier in the run" in text

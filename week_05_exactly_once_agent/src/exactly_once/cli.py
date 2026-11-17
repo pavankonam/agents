@@ -9,7 +9,8 @@ from pathlib import Path
 from .agent import report_json, report_lines, run_task
 from .llm import DEFAULT_MODEL, OllamaClient, check_ollama
 from .scenario import SCENARIOS
-from .scripted import CONTROL_NOTES, CONTROLS, make_control, reference_client
+from .approval import APPROVERS
+from .scripted import CONTROL_NOTES, CONTROLS, make_approver, make_control, reference_client
 from .service import FAULT_KINDS, WRITE_TOOLS
 
 
@@ -42,6 +43,8 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--fault", action="append", type=parse_fault, default=[],
                    help="tool:attempt:kind, for example create_ticket:1:timeout_after")
     r.add_argument("--no-guard", action="store_true", help="naive baseline: no keys")
+    r.add_argument("--approver", choices=sorted(APPROVERS),
+                   help="ask this approver before send_notice and set_status")
     r.add_argument("--max-steps", type=int, default=12)
     r.add_argument("--journal", type=Path, help="append journal events as JSONL")
     r.add_argument("--json", action="store_true")
@@ -64,6 +67,8 @@ def main(argv: list[str] | None = None, out=None) -> int:
         return 0 if ok else 4
     scenario = SCENARIOS[args.scenario]
     opts: dict = {"faults": dict(args.fault), "guard": not args.no_guard}
+    if args.approver:
+        opts["approver"] = make_approver(args.approver)
     model = args.model
     if args.control:
         client, copts, _ = make_control(args.control)

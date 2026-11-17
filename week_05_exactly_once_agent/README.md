@@ -5,6 +5,7 @@ An operations agent for a local model that runs an incident follow up on a simul
 * Every write gets an idempotency key from the run id, the tool and its canonical arguments.
 * The journal records the intent before the write is sent, then each attempt and the outcome (`done`, `failed`, `unknown`), optionally as a JSONL file.
 * Timeouts are retried with the same key, so a retry after a lost reply is deduplicated by the service. The model repeating a write gets the journalled result instead of a second effect. An ambiguous write is never sent again.
+* Sensitive writes (`send_notice`, `set_status`) can require an approval bound to that exact write: the token is the action key, it is used once, a changed argument is refused, a denial is not asked again, and a replayed approved write is answered from the journal without asking.
 * The verdict comes from the service's own list of applied effects, never from the model or the journal.
 * `--no-guard` runs the naive baseline (no keys, blind retries), which the controls show opening a second ticket and posting a second notice under the same faults.
 
@@ -21,6 +22,7 @@ PYTHONPATH=src python3 -m exactly_once check                 # is Ollama up and 
 PYTHONPATH=src python3 -m exactly_once run                   # the model does the follow up
 PYTHONPATH=src python3 -m exactly_once run --fault create_ticket:1:timeout_after --journal /tmp/j.jsonl
 PYTHONPATH=src python3 -m exactly_once run --fault create_ticket:1:timeout_after --no-guard   # watch it duplicate
+PYTHONPATH=src python3 -m exactly_once run --approver auto   # approvals before notice and status
 ```
 
 Without Ollama:
@@ -29,8 +31,9 @@ Without Ollama:
 PYTHONPATH=src python3 -m exactly_once list                  # scenario and controls
 PYTHONPATH=src python3 -m exactly_once run --fake            # scripted reference
 PYTHONPATH=src python3 -m exactly_once run --control lost_outcome
-python3 -m pytest -q                                         # 48 tests, fake LLM
-python3 quiz/quiz_model.py --fake                            # 11 checks
+PYTHONPATH=src python3 -m exactly_once run --control unguarded_approved_replay   # per tool approval lets a replay through
+python3 -m pytest -q                                         # 63 tests, fake LLM
+python3 quiz/quiz_model.py --fake                            # 15 checks
 python3 quiz/quiz_model.py --record results/qwen3_4b.jsonl   # live quiz with the model
 ```
 
@@ -38,4 +41,4 @@ Fault spec: `tool:attempt:kind` with kind `timeout_before` (lost before it is ap
 
 ## Status
 
-Day 1 of 7: service, journal, guarded executor, one scenario, 8 controls, CLI, quiz. Next: approvals bound to one exact action (day 2).
+Day 2 of 7: service, journal, guarded executor, approvals bound to one exact action, one scenario, 11 controls, CLI, quiz. Next: crash and resume from the journal file (day 3).

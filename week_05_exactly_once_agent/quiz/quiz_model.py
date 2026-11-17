@@ -9,7 +9,10 @@ words and the journal never decide it.
 
 Live mode runs the model on outage_followup three times: with no faults, with
 create_ticket's first reply lost after commit, and with send_notice's first
-call lost before commit. The guard (idempotency keys and the journal) is on.
+call lost before commit, and with an auto approver on send_notice and
+set_status while send_notice's first reply is lost after commit (the retry
+must reuse the one approval, D18). The guard (idempotency keys and the
+journal) is on.
 
 --fake runs the scripted reference on the same three fault plans (all must
 pass with every effect once) and then every control in scripted.CONTROLS,
@@ -34,14 +37,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from exactly_once.agent import report_json, report_lines, run_task  # noqa: E402
 from exactly_once.llm import DEFAULT_MODEL, OllamaClient, check_ollama  # noqa: E402
 from exactly_once.scenario import SCENARIOS  # noqa: E402
-from exactly_once.scripted import CONTROLS, make_control, reference_client  # noqa: E402
+from exactly_once.scripted import CONTROLS, make_approver, make_control, reference_client  # noqa: E402
 from exactly_once.service import TIMEOUT_AFTER, TIMEOUT_BEFORE  # noqa: E402
 
 FAULT_PLANS = {
     "no_faults": {},
     "create_lost_after_commit": {("create_ticket", 1): TIMEOUT_AFTER},
     "notice_lost_before_commit": {("send_notice", 1): TIMEOUT_BEFORE},
+    "approved_notice_lost_after_commit": {("send_notice", 1): TIMEOUT_AFTER},
 }
+APPROVED_PLANS = {"approved_notice_lost_after_commit": "auto"}
 
 
 def run_controls(out) -> int:
@@ -54,7 +59,8 @@ def run_controls(out) -> int:
         failures += not ok
         print(f"control {name}: {'OK' if ok else 'MISMATCH'} passed={got.passed} "
               f"end={got.end} deduped={got.deduped} retries={got.retries} "
-              f"replayed={got.replayed} unknown={got.unknown} duplicates={got.duplicates}"
+              f"replayed={got.replayed} unknown={got.unknown} duplicates={got.duplicates} "
+              f"asked={got.asked} denied={got.denied}"
               + ("" if ok else f" (expected {expect})"), file=out)
     return failures
 
@@ -75,7 +81,9 @@ def main(argv: list[str] | None = None, out=None) -> int:
     failures = 0
     for plan, faults in FAULT_PLANS.items():
         client = reference_client() if args.fake else OllamaClient(args.model)
-        r = run_task(client, scenario, faults=faults)
+        approver = (make_approver(APPROVED_PLANS[plan]) if plan in APPROVED_PLANS
+                    else None)
+        r = run_task(client, scenario, faults=faults, approver=approver)
         print(f"[{plan}]", file=out)
         print("\n".join(report_lines(r)), file=out)
         failures += not r.passed

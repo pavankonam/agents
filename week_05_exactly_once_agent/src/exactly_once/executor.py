@@ -11,6 +11,11 @@ guard=True (the default):
 
 guard=False is the naive baseline that the controls compare against: no key,
 blind retries, no journal lookup.
+
+With an `ApprovalGate`, a sensitive write needs an approval for its exact key
+before the intent is journalled (D16 to D18). The journal lookup comes first,
+so a replayed approved write is answered without asking again; a denied or
+refused write is never sent and leaves no journal entry.
 """
 
 from __future__ import annotations
@@ -20,10 +25,13 @@ import json
 from dataclasses import dataclass
 from typing import Any
 
+from .approval import ApprovalGate
 from .journal import DONE, FAILED, UNKNOWN, ActionJournal
 from .service import OpsDesk, ServiceError, ServiceTimeout
 
 DEFAULT_MAX_RETRIES = 2
+DENIED = "denied"    # the approver said no; nothing was sent
+REFUSED = "refused"  # the approval token did not match this exact write
 
 
 def canonical(args: dict[str, Any]) -> str:
@@ -46,18 +54,21 @@ class Outcome:
 
 class Executor:
     def __init__(self, service: OpsDesk, journal: ActionJournal, run_id: str = "run-1",
-                 guard: bool = True, max_retries: int = DEFAULT_MAX_RETRIES):
+                 guard: bool = True, max_retries: int = DEFAULT_MAX_RETRIES, gate: ApprovalGate | None = None):
         self.service = service
         self.journal = journal
         self.run_id = run_id
         self.guard = guard
         self.max_retries = max_retries
+        self.gate = gate
         self.deduped = 0   # repeated writes answered from the journal
         self.retries = 0   # extra attempts after a timeout
         self.replayed = 0  # attempts the service answered from its key store
         self._calls = 0
 
-    def write(self, tool: str, args: dict[str, Any]) -> Outcome:
+    def write(self, tool: str, args: dict[str, Any], token: str | None = None) -> Outcome:
+        """Send one write. `token` is an approval granted earlier for this exact
+        write (for example before a crash); without one the gate asks now."""
         self._calls += 1
         if self.guard:
             key = action_key(self.run_id, tool, args)
@@ -74,6 +85,17 @@ class Executor:
                                UNKNOWN, key, deduped=True)
         else:
             key = f"unguarded-{self._calls:03d}"
+        if self.gate is not None and self.gate.needs(tool):
+            if token is None:
+                token = self.gate.request(key, tool, args)
+                if token is None:
+                    return Outcome(False, f"{tool} was denied by the approver; nothing was "
+                                   "sent. Do not ask again; report it in your summary.",
+                                   DENIED, key)
+            why = self.gate.consume(token, tool, args)
+            if why:
+                return Outcome(False, f"{tool} refused: {why}; nothing was sent",
+                               REFUSED, key)
         action = self.journal.begin(key, tool, args)
         send_key = key if self.guard else None
         for attempt in range(1 + self.max_retries):

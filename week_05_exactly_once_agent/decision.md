@@ -91,3 +91,27 @@ Each entry: what was decided, why, and what else was considered. New entries are
 **Decision:** The executor counts a replay when a successful reply carries the service's `replayed` mark. In `lost_outcome` the service replays twice but both replies are lost, so the count is 0 and the control declares 0.
 **Why:** The counter reports what the agent side could know. The quiz first expected 2 and the run disagreed; the run was right, because a replay whose reply never arrives is invisible to the caller, which is the whole problem with `timeout_after`.
 **Alternatives:** Reading the count from the service (mixes ground truth into the agent's own metrics).
+
+## D16. The approval token is the action key, used once (2026-11-17)
+
+**Decision:** `ApprovalGate.request` asks the approver about one exact write and, when approved, stores a grant under the write's action key (run id, tool, canonical arguments) together with the canonical arguments. `consume` allows the write only if the grant exists, is unused, is for the same tool and its arguments are byte for byte the canonical arguments being sent; then it marks the grant used. Anything else is refused with the reason (`no approval with this token`, `approval already used`, `approval is for X`, `arguments changed after approval`) and nothing is sent or journalled.
+**Why:** An approval for "post this notice" must not authorise a different notice, a different tool or the same notice twice. Reusing the action key means the approval and the idempotency key name the same thing, so day 3 can carry approvals across a crash by key.
+**Alternatives:** Approve a tool for the whole run (the naive gate, kept as the baseline, D19); approve by a random id (works for single use but cannot be matched to the journal after a restart).
+
+## D17. The journal is checked before the gate (2026-11-17)
+
+**Decision:** In `Executor.write` the journal lookup (`done` or `unknown`) runs before any approval. A continuation that replays an approved write that already happened is answered from the journal, the approver is not asked and nothing is sent.
+**Why:** This is the failure in the 2026-11-16 report: an approved write executed again when a response continued. Asking the human a second time would be both annoying and wrong, since the write already happened. The control `approved_replay` shows `asked=2` (notice and status) with `deduped=1`.
+**Alternatives:** Ask again on every call (the human approves a duplicate without knowing it).
+
+## D18. One approval covers the retries of its write; a denial is final for that write (2026-11-17)
+
+**Decision:** The approval is consumed once before the retry loop, so same key retries after a timeout do not ask again. A `failed` write (503) asked again by the model asks the approver again, because nothing was applied. A denied write is remembered by key and is not put to the approver again in the same run; the model is told not to ask again and to report it.
+**Why:** Retries are the system's job, not a new decision. A denial asked again until someone clicks yes is approval fatigue, which defeats the gate.
+**Alternatives:** Consume per attempt (each retry would need a new approval, and a lost reply would make the human approve twice).
+
+## D19. Approvers are policy objects; the naive gate approves per tool (2026-11-17)
+
+**Decision:** `AutoApprover`, `DenyApprover` and `ScriptedApprover(decisions)` (denies when the list runs out), built fresh per run by `make_approver`. The run uses a gate only when an approver is given; `send_notice` and `set_status` are the sensitive tools. With `guard=False` the gate is `bound=False`: once a tool is approved, later calls to it pass unasked. Three new controls: `approval_denied`, `approved_replay` and `unguarded_approved_replay` (must fail with a duplicate). CLI `run --approver auto|deny`; quiz_model adds a fourth plan with an auto approver and the notice reply lost after commit.
+**Why:** Deterministic approvers keep tests and controls reproducible without a human. Pairing `approved_replay` with its unguarded twin shows the per tool approval is what lets the duplicate through.
+**Alternatives:** An interactive prompt approver (useful later for live runs, not testable in CI).

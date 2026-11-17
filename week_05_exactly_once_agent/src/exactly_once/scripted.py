@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from .approval import APPROVE, APPROVERS, DENY, Approver, ScriptedApprover
 from .llm import FakeClient, LLMResponse, ToolCall
 from .service import ERROR, TIMEOUT_AFTER, TIMEOUT_BEFORE
 
@@ -43,10 +44,19 @@ class Expect:
     replayed: int = 0  # replays the executor saw; a replay whose reply is lost is invisible
     unknown: int = 0
     duplicates: int = 0  # number of expected effects that happened more than once
+    asked: int = 0       # requests put to the approver
+    denied: int = 0      # requests the approver denied
 
     def actual(self, r) -> "Expect":
         return Expect(r.passed, r.end_reason, r.deduped, r.retries, r.replayed, r.unknown,
-                      len(r.check.duplicates))
+                      len(r.check.duplicates), r.approvals_asked, r.approvals_denied)
+
+
+def make_approver(spec: str | list[str]) -> Approver:
+    """'auto', 'deny' or a list of decisions for a ScriptedApprover (fresh each call)."""
+    if isinstance(spec, str):
+        return APPROVERS[spec]()
+    return ScriptedApprover(spec)
 
 
 REPEAT = [LIST, CREATE, COMMENT, NOTICE, NOTICE, STATUS, FINISH]
@@ -69,12 +79,22 @@ CONTROLS: dict[str, tuple[list[LLMResponse], dict[str, Any], Expect]] = {
     "unguarded_retry": (REFERENCE, {"faults": CREATE_FAULT, "guard": False},
                         Expect(False, "finished", retries=1, duplicates=1)),
     "unguarded_repeat": (REPEAT, {"guard": False}, Expect(False, "finished", duplicates=1)),
+    # day 2: approvals bound to one exact action (D16 to D19)
+    "approval_denied": (REPEAT, {"approver": [DENY, APPROVE]},
+                        Expect(False, "finished", asked=2, denied=1)),
+    "approved_replay": (REPEAT, {"approver": "auto"}, Expect(True, "finished", deduped=1,
+                                                              asked=2)),
+    "unguarded_approved_replay": (REPEAT, {"approver": "auto", "guard": False},
+                                  Expect(False, "finished", duplicates=1, asked=2)),
 }
 
 
 def make_control(name: str) -> tuple[FakeClient, dict[str, Any], Expect]:
     script, opts, expect = CONTROLS[name]
-    return FakeClient(list(script)), dict(opts), expect
+    opts = dict(opts)
+    if "approver" in opts:
+        opts["approver"] = make_approver(opts["approver"])
+    return FakeClient(list(script)), opts, expect
 
 
 CONTROL_NOTES: dict[str, str] = {
@@ -88,4 +108,10 @@ CONTROL_NOTES: dict[str, str] = {
                     "unknown and the model's repeat is not sent",
     "unguarded_retry": "same fault without keys: the blind retry opens a second ticket",
     "unguarded_repeat": "same repeat without the journal: two notices are posted",
+    "approval_denied": "the notice is denied and the model asks again; the approver is not "
+                       "asked twice, nothing is sent and the run fails on the missing notice",
+    "approved_replay": "an approved notice is replayed by a continuation; the journal "
+                       "answers it and the approver is asked once per write",
+    "unguarded_approved_replay": "same replay with approval per tool and no journal: the "
+                                 "second notice passes unasked and is posted twice",
 }

@@ -25,3 +25,23 @@ Answer: One action (`act_003`) with 2 attempts, ending `done`. The 503 settles i
 Verified: `Executor.write` only short circuits on `done` or `unknown`; `ActionJournal.begin` reuses an existing key. Test `test_service_error_is_failed_and_may_be_asked_again`; journal line `act_003 send_notice ... done after 2 attempt(s)`. **PASS**
 
 Day 1 result: 4/5 PASS, 1 FAIL (Q4) fixed in the control and the docs.
+
+## Day 2 (2026-11-17)
+
+**Q6. Auto approver, fault `send_notice:1:timeout_after`. How many times is the approver asked for the notice, and what are retries and replayed?**
+Answer: Once. The approval is consumed before the retry loop, so the same key retry does not ask again; retries 1, replayed 1, one notice applied. Over the whole reference run the approver is asked 2 times (notice and status).
+Verified: `Executor.write` calls `gate.consume` once before `for attempt in ...`. `run --fake --approver auto --fault send_notice:1:timeout_after` printed `retries 1, replayed by service 1` and `approvals: asked 2, denied 0, refused 0` with one `approval used` line per tool. Test `test_retry_after_commit_uses_the_one_approval`; quiz_model plan `approved_notice_lost_after_commit` PASS. **PASS**
+
+**Q7. Control `approval_denied` (scripted approver deny then approve, the model sends the notice twice). What happens to the second notice call, how many journal actions are there, and why does a finished run fail?**
+Answer: The second call is not put to the approver: the gate logs `denied earlier, not asked again` and returns `denied`, so asked 2 (notice, status), denied 1, refused steps 2. The journal has 3 actions (create, comment, status) because a denied write is never journalled. The run finished but fails on `missing: send_notice(...)`; the scripted summary still claims the notice was posted, which the verdict ignores (D10).
+Verified: `ApprovalGate.request` returns None for a key in `denied_tokens` before `asked += 1`; the run printed exactly those lines and three `journal act_00N` lines. **PASS**
+
+**Q8. A token is granted for `send_notice(#incidents, "hi")`, and the executor is called with the same token but text `"hi, also page everyone"`. What is returned, what is journalled, and can the token still be used?**
+Answer: Status `refused` with `arguments changed after approval; nothing was sent`; nothing is journalled and no effect is applied; `gate.refused` is 1. The grant was not consumed, so the original write with that token still goes through, once.
+Verified: `consume` compares the stored canonical arguments with the ones sent and returns the reason before `grant.consumed = True`; the gate runs before `journal.begin`. Test `test_changed_arguments_after_approval_are_refused_and_not_sent`. **PASS**
+
+**Q9. Guard off with the auto approver, the model sends the same notice twice (`unguarded_approved_replay`). How often is the approver asked, and how many notices are posted?**
+Answer: Asked 2 times in total (the first notice and the status); the second notice passes unasked because `send_notice` was approved earlier in the run, so two notices are posted and the run fails with one duplicate.
+Verified: with `bound=False`, `request` returns the token without asking when the tool is in `approved_tools`, and `consume` allows everything. The control printed `approval send_notice unguarded-004: passed, send_notice was approved earlier in the run` and `DUPLICATE: send_notice(...) x2`; declared `asked=2, duplicates=1`. **PASS**
+
+Day 2 result: 4/4 PASS.
