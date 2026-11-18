@@ -45,3 +45,23 @@ Answer: Asked 2 times in total (the first notice and the status); the second not
 Verified: with `bound=False`, `request` returns the token without asking when the tool is in `approved_tools`, and `consume` allows everything. The control printed `approval send_notice unguarded-004: passed, send_notice was approved earlier in the run` and `DUPLICATE: send_notice(...) x2`; declared `asked=2, duplicates=1`. **PASS**
 
 Day 2 result: 4/4 PASS.
+
+## Day 3 (2026-11-18)
+
+**Q10. Reference run, guard on, `--crash-at 9`. What is on the desk and in the journal when it dies, and what does `--resume` do with the notice?**
+Answer: The desk holds three effects (ticket T-101, the comment, the notice); the journal has create and comment `done` and the notice as `intent after 1 attempt` with no outcome, because the crash came after the desk applied it and before the `done` event. The resume looks the notice key up on the desk, finds it and settles it `done` via reconcile (recovered 1, not applied 0). The scripted model replays its whole script, so create, comment and notice are answered from the journal (deduped 3), only the status is sent, and the run passes with four effects.
+Verified: `run --fake --crash-at 9` printed `crashed: crash before journal event 9`, three effects and `act_003 send_notice ... intent after 1 attempt(s)`, exit 3; `run --fake --resume` printed `reconciled act_003 send_notice was intent: the desk has it, done {...}` and `deduped 3`, exit 0. Control `crash_after_send` and `test_cli_crash_then_resume_from_files`. **PASS**
+
+**Q11. Auto approver, crash before event 7. How many times is the approver asked over both runs, and can the notice be posted twice?**
+Answer: Three times: once in the first run (the notice was approved and its grant consumed, then the process died before the intent event), then the notice again and the status in the resumed run. The notice is posted once, because nothing was sent before the crash. This is the gap D22 accepts: one extra question, never an extra send. With a crash before event 8 instead, the intent carries `approved`, the approval is restored and only the status is asked.
+Verified: `test_approval_lost_when_the_crash_comes_before_the_intent` asserts asked 1 then 2 and a pass; `test_approval_used_before_the_crash_is_restored_not_asked_again` gives the resume a scripted approver with a single approve and still passes. **PASS**
+
+**Q12. `unguarded_crash` (no guard, crash before event 4). Which effects exist after the resume, and which journal keys?**
+Answer: Two tickets (T-101 from the first run, T-102 from the restart), then the comment, notice and status, all on T-101 because the script names T-101. The check reports `create_ticket ... x2` as a duplicate and the run fails. There is nothing to reconcile without keys. The journal keys stay unique (`unguarded-001` to `unguarded-005`) because the executor starts counting after the loaded actions.
+Verified: `run --control unguarded_crash` printed effects #1 to #5 as above, `DUPLICATE: create_ticket(...) x2` and keys `unguarded-001` to `unguarded-005`; `Executor._calls` starts at `len(journal.actions)`. **PASS**
+
+**Q13. `crash_unknown_resolved` declares `retries=0` and `unknown=0`, although every notice reply was lost twice over. Why?**
+Answer: The Expect describes the resumed run only (D24). The two retries and the `unknown` happened in the first run; the resume reads the key back from the desk, settles the notice `done` (recovered 1), and the replayed notice is deduplicated, so the second process makes no retry and ends with no unknown action.
+Verified: the control printed `writes: deduped 3, retries 0, ... unknown 0` and `reconciled act_003 send_notice was unknown: the desk has it`; `run_control` returns the second report when the crash fired. **PASS**
+
+Day 3 result: 4/4 PASS.

@@ -8,6 +8,8 @@ learns whether a timed out call was applied, exactly as over a real network.
 from __future__ import annotations
 
 import copy
+import json
+from pathlib import Path
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -65,6 +67,42 @@ class OpsDesk:
         if ticket_id not in self.tickets:
             raise ServiceError(f"unknown ticket {ticket_id!r}")
         return copy.deepcopy(self.tickets[ticket_id])
+
+    def lookup(self, key: str) -> dict | None:
+        """Read back the stored result of a write by its idempotency key (D21).
+        A read, never faulted: None means the write with that key was never applied."""
+        found = self._by_key.get(key)
+        return dict(found) if found is not None else None
+
+    # persistence, so a crashed CLI run can be resumed by another process (D23)
+    def to_dict(self) -> dict[str, Any]:
+        return {"tickets": self.tickets, "channels": list(self.channels),
+                "faults": {f"{t}:{n}": k for (t, n), k in sorted(self.faults.items())},
+                "attempts": self.attempts,
+                "effects": [{"seq": e.seq, "kind": e.kind, "data": e.data, "key": e.key}
+                            for e in self.effects],
+                "by_key": self._by_key}
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> "OpsDesk":
+        faults = {}
+        for spec, kind in d.get("faults", {}).items():
+            tool, n = spec.rsplit(":", 1)
+            faults[(tool, int(n))] = kind
+        desk = cls(tickets=copy.deepcopy(d["tickets"]), channels=tuple(d["channels"]),
+                   faults=faults, attempts=dict(d.get("attempts", {})),
+                   effects=[Effect(**e) for e in d.get("effects", [])])
+        desk._by_key = copy.deepcopy(d.get("by_key", {}))
+        return desk
+
+    def save(self, path: Path) -> None:
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(self.to_dict(), sort_keys=True, indent=1), encoding="utf-8")
+
+    @classmethod
+    def load(cls, path: Path) -> "OpsDesk":
+        return cls.from_dict(json.loads(Path(path).read_text(encoding="utf-8")))
 
     # writes
     def write(self, tool: str, args: dict[str, Any], key: str | None = None) -> dict:

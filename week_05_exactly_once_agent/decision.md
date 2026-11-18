@@ -115,3 +115,33 @@ Each entry: what was decided, why, and what else was considered. New entries are
 **Decision:** `AutoApprover`, `DenyApprover` and `ScriptedApprover(decisions)` (denies when the list runs out), built fresh per run by `make_approver`. The run uses a gate only when an approver is given; `send_notice` and `set_status` are the sensitive tools. With `guard=False` the gate is `bound=False`: once a tool is approved, later calls to it pass unasked. Three new controls: `approval_denied`, `approved_replay` and `unguarded_approved_replay` (must fail with a duplicate). CLI `run --approver auto|deny`; quiz_model adds a fourth plan with an auto approver and the notice reply lost after commit.
 **Why:** Deterministic approvers keep tests and controls reproducible without a human. Pairing `approved_replay` with its unguarded twin shows the per tool approval is what lets the duplicate through.
 **Alternatives:** An interactive prompt approver (useful later for live runs, not testable in CI).
+
+## D20. A crash is injected before a journal event (2026-11-18)
+
+**Decision:** `ActionJournal.crash_at = N` makes the process die (raise `Crash`) when it is about to write its N-th event, before anything is appended in memory or in the file; every later write also dies. `run_task(crash_at=N)` catches it and ends with `end_reason="crashed"`. The CLI exits 3 for a crashed run.
+**Why:** "Before event N" covers every window that matters with one integer: before an intent (nothing happened), between intent and attempt (approved, not sent), and between the attempt and its outcome (the desk may have applied the write but the journal never heard). The last one is the case that makes a naive restart duplicate work, and it cannot be reached by crashing "after" events only. Writing nothing on a crash keeps memory and file in agreement, so the resumed journal is exactly what was on disk.
+**Alternatives:** Crash at a random time in a thread (not reproducible); crash only after events (misses the applied but not journalled window).
+
+## D21. Resume reconciles by reading the desk back before anything is sent (2026-11-18)
+
+**Decision:** `run_task(resume=True)` loads the journal from its file with the same run id (so keys match) and calls `Executor.reconcile()` before the model is asked anything. Every `intent` or `unknown` action is looked up by its idempotency key with `OpsDesk.lookup`, a read that is never faulted. Found: settle `done` with the desk's result (`recovered`), so it is never sent again. Not found: settle `failed` with "not applied before the crash" (`not_applied`), so it may be sent once with the same key. Reconcile events carry `"via": "reconcile"`. The model is then told which writes already took effect (with their results, such as the ticket id) and which were not applied.
+**Why:** The key store is the only authority on whether a write landed; the journal only knows what was intended. Reading back first turns every unsettled action, including day 1's `unknown`, into a known one, so the resumed run never has to guess. Telling the model what is done saves steps, and the journal still answers it if it repeats them anyway (the scripted reference replays its whole script and is deduplicated).
+**Alternatives:** Resend every unsettled write with its key (safe for this desk, but sends traffic for writes that already landed and hides the distinction in the report); treat `intent` as done (loses writes the crash stopped before they were sent).
+
+## D22. Approvals survive a crash through the journal, not through memory (2026-11-18)
+
+**Decision:** When an approval is used, the intent event records `"approved": true`. If reconcile finds that write not applied, the gate restores its grant (`ApprovalGate.restore`), and the next request for the same key uses it without asking. A crash between the approval and the intent event leaves no trace, so the resume asks again.
+**Why:** The human already said yes to that exact write and nothing was sent; asking again is noise. The one gap (approval consumed, intent not yet written) costs one extra question and never an extra send, which is the right side to fail on. Test `test_approval_lost_when_the_crash_comes_before_the_intent` pins it.
+**Alternatives:** A separate `approved` journal event before the intent (closes the gap but doubles the events for every sensitive write; may revisit).
+
+## D23. The desk can be saved to a file so the CLI can resume in another process (2026-11-18)
+
+**Decision:** `OpsDesk.to_dict/from_dict/save/load` keep tickets, channels, faults (as `tool:n`), per tool attempt counts, effects and the key store. `run --crash-at N --journal J --desk D` saves the desk and exits 3; `run --resume J --desk D` loads both, reconciles and continues. `--crash-at` needs `--journal` and `--desk`, and `--resume` needs `--desk`, else exit 2.
+**Why:** The desk stands for a remote service that outlives the agent. Without saving it, a second process would start from an empty desk and the resume would prove nothing. Keeping the attempt counters means a fault plan keeps its meaning across the crash.
+**Alternatives:** Only in process crash and resume (cannot be tried by hand from the shell).
+
+## D24. Crash controls are judged on the resumed run (2026-11-18)
+
+**Decision:** A control with `crash_at` in its options runs through `run_control`: crash, then resume with a fresh copy of the script (the model's context is gone) on the same desk; its `Expect` describes the resumed run, with a new `recovered` counter. Four controls: `crash_after_send` (event 9, recovered 1, deduped 3), `crash_before_send` (event 8 with approvals, asked once more only for the status), `crash_unknown_resolved` (all notice replies lost, then a crash; the unknown is read back as done) and `unguarded_crash` (no keys, no reconcile: the restart opens a second ticket). The invariant test crashes the reference before every journal event under four fault plans, with and without the auto approver, and checks each expected effect exactly once. quiz_model gets a fifth plan, `crash_before_event_9`.
+**Why:** The invariant over every crash point is the real claim of the day; the controls make the four interesting points readable, and the unguarded twin shows the crash is a real hazard.
+**Alternatives:** Judge both legs together (the counters of two processes mixed in one line are harder to read).

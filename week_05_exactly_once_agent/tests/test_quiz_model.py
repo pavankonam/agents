@@ -17,8 +17,8 @@ def test_fake_mode_passes_every_check(tmp_path):
     rec = tmp_path / "r.jsonl"
     assert load().main(["--fake", "--record", str(rec)], out=out) == 0
     text = out.getvalue()
-    assert "quiz_model: 15/15 checks passed" in text and "MISMATCH" not in text
-    assert len(rec.read_text().splitlines()) == 4
+    assert "quiz_model: 20/20 checks passed" in text and "MISMATCH" not in text
+    assert len(rec.read_text().splitlines()) == 5
 
 
 def test_live_mode_stops_when_ollama_is_down(monkeypatch):

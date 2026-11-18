@@ -104,6 +104,10 @@ class ApprovalGate:
         if not self.bound and tool in self.approved_tools:
             self.log.append(f"{tool} {token}: passed, {tool} was approved earlier in the run")
             return token
+        grant = self.grants.get(token)
+        if self.bound and grant is not None and not grant.consumed:
+            self.log.append(f"{tool} {token}: approved before the crash, not asked again")
+            return token
         if token in self.denied_tokens:
             self.log.append(f"{tool} {token}: denied earlier, not asked again")
             return None
@@ -118,6 +122,13 @@ class ApprovalGate:
         self.approved_tools.add(tool)
         self.log.append(f"{tool} {token}: approved by {self.approver.name}")
         return token
+
+    def restore(self, token: str, tool: str, args: dict[str, Any]) -> None:
+        """Re-grant an approval the journal shows was used for a write that never
+        reached the desk (the crash came between the approval and the send, D22)."""
+        self.grants[token] = Approval(token, tool, _canonical(args))
+        self.approved_tools.add(tool)
+        self.log.append(f"{tool} {token}: approval restored from the journal")
 
     def consume(self, token: str, tool: str, args: dict[str, Any]) -> str:
         """Use an approval for this write. Returns '' when allowed, else the reason."""

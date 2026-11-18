@@ -2,14 +2,20 @@
 
 Each control is a scripted client plus run options plus what must happen:
 passed, end reason, and the executor counters. quiz_model.py --fake and the
-tests both check every control against EXPECT.
+tests both check every control against EXPECT. A control with `crash_at` in
+its options crashes before that journal event and is resumed from the journal
+file on the same desk with a fresh copy of its script; its Expect describes the
+resumed run (D24).
 """
 
 from __future__ import annotations
 
+import tempfile
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
+from .agent import Report, crash_and_resume, run_task
 from .approval import APPROVE, APPROVERS, DENY, Approver, ScriptedApprover
 from .llm import FakeClient, LLMResponse, ToolCall
 from .service import ERROR, TIMEOUT_AFTER, TIMEOUT_BEFORE
@@ -46,10 +52,12 @@ class Expect:
     duplicates: int = 0  # number of expected effects that happened more than once
     asked: int = 0       # requests put to the approver
     denied: int = 0      # requests the approver denied
+    recovered: int = 0   # unsettled writes a resume found applied on the desk
 
     def actual(self, r) -> "Expect":
         return Expect(r.passed, r.end_reason, r.deduped, r.retries, r.replayed, r.unknown,
-                      len(r.check.duplicates), r.approvals_asked, r.approvals_denied)
+                      len(r.check.duplicates), r.approvals_asked, r.approvals_denied,
+                      r.recovered)
 
 
 def make_approver(spec: str | list[str]) -> Approver:
@@ -86,15 +94,41 @@ CONTROLS: dict[str, tuple[list[LLMResponse], dict[str, Any], Expect]] = {
                                                               asked=2)),
     "unguarded_approved_replay": (REPEAT, {"approver": "auto", "guard": False},
                                   Expect(False, "finished", duplicates=1, asked=2)),
+    # day 3: crash and resume (D20 to D24); the Expect is for the resumed run.
+    # Reference journal events: create 1-3, comment 4-6, notice 7-9, status 10-12.
+    "crash_after_send": (REFERENCE, {"crash_at": 9},
+                         Expect(True, "finished", deduped=3, recovered=1)),
+    "crash_before_send": (REFERENCE, {"crash_at": 8, "approver": "auto",
+                                      "resume_approver": [APPROVE]},
+                          Expect(True, "finished", deduped=2, asked=1)),
+    "crash_unknown_resolved": (REFERENCE, {"crash_at": 12, "faults": {
+        ("send_notice", n): TIMEOUT_AFTER for n in (1, 2, 3)}},
+        Expect(True, "finished", deduped=3, recovered=1)),
+    "unguarded_crash": (REFERENCE, {"crash_at": 4, "guard": False},
+                        Expect(False, "finished", duplicates=1)),
 }
 
 
 def make_control(name: str) -> tuple[FakeClient, dict[str, Any], Expect]:
     script, opts, expect = CONTROLS[name]
     opts = dict(opts)
-    if "approver" in opts:
-        opts["approver"] = make_approver(opts["approver"])
+    for k in ("approver", "resume_approver"):
+        if k in opts:
+            opts[k] = make_approver(opts[k])
     return FakeClient(list(script)), opts, expect
+
+
+def run_control(name: str, scenario, journal_path: Path | None = None) -> tuple[Report, Expect]:
+    """Run one control; a crash control crashes, then resumes from its journal file."""
+    client, opts, expect = make_control(name)
+    if "crash_at" not in opts:
+        return run_task(client, scenario, journal_path=journal_path, **opts), expect
+    script = CONTROLS[name][0]
+    with tempfile.TemporaryDirectory() as tmp:
+        path = journal_path or Path(tmp) / f"{name}.jsonl"
+        first, second = crash_and_resume(lambda: FakeClient(list(script)), scenario,
+                                         journal_path=path, **opts)
+    return (second if second is not None else first), expect
 
 
 CONTROL_NOTES: dict[str, str] = {
@@ -114,4 +148,13 @@ CONTROL_NOTES: dict[str, str] = {
                        "answers it and the approver is asked once per write",
     "unguarded_approved_replay": "same replay with approval per tool and no journal: the "
                                  "second notice passes unasked and is posted twice",
+    "crash_after_send": "the process dies after the notice is applied, before `done` is "
+                        "journalled; the resume reads the desk back and never resends it",
+    "crash_before_send": "the process dies after the approved notice is journalled, before "
+                         "it is sent; the resume finds it not applied, restores the "
+                         "approval and sends it once without asking again",
+    "crash_unknown_resolved": "every notice reply is lost (unknown), then the process "
+                              "dies; the resume reads the desk back and settles it done",
+    "unguarded_crash": "same crash without keys or reconcile: the restarted run opens a "
+                       "second ticket",
 }

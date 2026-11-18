@@ -2,7 +2,15 @@
 
 ```mermaid
 flowchart TD
-    U[Task: incident follow up] --> L[Agent loop<br/>agent.run_task]
+    U[Task: incident follow up] --> RS{resume?}
+    RS -->|no| L[Agent loop<br/>agent.run_task]
+    RS -->|yes| LD[load journal file<br/>same run id, same desk]
+    LD --> RC[reconcile: each intent or unknown<br/>desk.lookup by key]
+    RC -->|found| RD[settle done, recovered]
+    RC -->|not found| RF[settle failed, may be sent once<br/>restore approval if used]
+    RD --> RN[tell the model what is done<br/>and what was not applied]
+    RF --> RN
+    RN --> L
     L -->|chat with TOOLS| M[(Ollama model<br/>or FakeClient)]
     M -->|tool call| R[Run.call<br/>validate args]
     R -->|list_tickets / get_ticket| D[(OpsDesk service)]
@@ -31,6 +39,8 @@ flowchart TD
     DU --> L
     UN --> L
     F --> L
+    I -.->|crash_at N: die before<br/>journal event N| X[end: crashed, exit 3<br/>desk and journal file survive]
+    X -.-> RS
     E --> V[check_effects on the service's effect list<br/>missing, duplicate, unexpected]
     V --> P[PASS when finished and every expected effect happened once]
 ```
@@ -46,6 +56,19 @@ flowchart TD
 7. Timeouts are retried with the same key (2 retries). If all attempts time out the action is `unknown`; a 503 or bad input is `failed` and may be asked again.
 8. The verdict ignores the model's words and the journal. It counts the service's applied effects against the scenario's expected effects (`$new` is the created ticket id).
 9. With `--no-guard` there is no key and no journal lookup, so a retry after commit or a repeated call applies twice, and the gate approves per tool, so a replayed approved write passes unasked. The controls show all three.
+
+10. Crash and resume (day 3): `crash_at=N` kills the run just before it writes journal event N, so the desk may hold a write the journal never settled. `resume` reloads the journal file with the same run id, reads every `intent` or `unknown` action back from the desk by key, settles it `done` (found) or `failed` (not found, may be sent once), restores a used approval for a write that never landed, and tells the model what is already done. Without the guard there is no key to read back, so the restart repeats everything.
+
+## Crash points (reference run, 12 journal events)
+
+| Crash before event | Desk at the crash | Journal at the crash | Resume |
+| --- | --- | --- | --- |
+| 1 (create intent) | nothing | empty | runs from the start |
+| 3 (create done) | T-101 created | create intent, 1 attempt | read back: done, T-101 |
+| 7 (notice intent) | ticket and comment | create, comment done | notice asked and sent once (approval asked again) |
+| 8 (notice attempt) | ticket and comment | notice intent, approved | not applied: approval restored, sent once |
+| 9 (notice done) | notice posted | notice intent, 1 attempt | read back: done, not resent |
+| 13 or more | never fires | complete | no resume needed |
 
 ## Fault kinds
 

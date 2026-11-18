@@ -5,7 +5,7 @@ import pytest
 from exactly_once.agent import TOOLS, Run, report_json, report_lines, run_task, validate
 from exactly_once.llm import FakeClient, LLMResponse, ToolCall
 from exactly_once.scenario import OUTAGE_FOLLOWUP, check_effects
-from exactly_once.scripted import CONTROLS, REFERENCE, make_control, reference_client
+from exactly_once.scripted import CONTROLS, REFERENCE, make_control, reference_client, run_control
 from exactly_once.service import Effect
 
 
@@ -18,8 +18,7 @@ def test_reference_passes_with_four_effects():
 
 @pytest.mark.parametrize("name", sorted(CONTROLS))
 def test_every_control_ends_as_declared(name):
-    client, opts, expect = make_control(name)
-    r = run_task(client, OUTAGE_FOLLOWUP, **opts)
+    r, expect = run_control(name, OUTAGE_FOLLOWUP)
     assert expect.actual(r) == expect
 
 

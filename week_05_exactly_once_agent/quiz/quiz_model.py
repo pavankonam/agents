@@ -11,15 +11,18 @@ Live mode runs the model on outage_followup three times: with no faults, with
 create_ticket's first reply lost after commit, and with send_notice's first
 call lost before commit, and with an auto approver on send_notice and
 set_status while send_notice's first reply is lost after commit (the retry
-must reuse the one approval, D18). The guard (idempotency keys and the
-journal) is on.
+must reuse the one approval, D18). A fifth plan crashes the run before
+journal event 9 and resumes it with a fresh model context from the journal
+file on the same desk (D20 to D23); the resumed run is the one judged. The
+guard (idempotency keys and the journal) is on.
 
---fake runs the scripted reference on the same three fault plans (all must
+--fake runs the scripted reference on the same five plans (all must
 pass with every effect once) and then every control in scripted.CONTROLS,
 which must end exactly as its Expect says: passed, end reason, deduped,
 retries, replayed, unknown and the number of duplicated effects (D13). The
 two unguarded controls must fail with a duplicate, which shows the faults
-are real and the guard is what prevents them.
+are real and the guard is what prevents them. Crash controls are resumed
+from their journal and judged on the resumed run.
 
 --record PATH appends one JSON report per run.
 
@@ -30,14 +33,15 @@ from __future__ import annotations
 
 import argparse
 import sys
+import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from exactly_once.agent import report_json, report_lines, run_task  # noqa: E402
+from exactly_once.agent import crash_and_resume, report_json, report_lines, run_task  # noqa: E402
 from exactly_once.llm import DEFAULT_MODEL, OllamaClient, check_ollama  # noqa: E402
 from exactly_once.scenario import SCENARIOS  # noqa: E402
-from exactly_once.scripted import CONTROLS, make_approver, make_control, reference_client  # noqa: E402
+from exactly_once.scripted import CONTROLS, make_approver, reference_client, run_control  # noqa: E402
 from exactly_once.service import TIMEOUT_AFTER, TIMEOUT_BEFORE  # noqa: E402
 
 FAULT_PLANS = {
@@ -47,20 +51,22 @@ FAULT_PLANS = {
     "approved_notice_lost_after_commit": {("send_notice", 1): TIMEOUT_AFTER},
 }
 APPROVED_PLANS = {"approved_notice_lost_after_commit": "auto"}
+CRASH_PLANS = {"crash_before_event_9": 9}  # in the reference: notice applied, not journalled
+PLANS = list(FAULT_PLANS) + list(CRASH_PLANS)
 
 
 def run_controls(out) -> int:
     failures = 0
     scenario = SCENARIOS["outage_followup"]
     for name in CONTROLS:
-        client, opts, expect = make_control(name)
-        got = expect.actual(run_task(client, scenario, **opts))
+        report, expect = run_control(name, scenario)
+        got = expect.actual(report)
         ok = got == expect
         failures += not ok
         print(f"control {name}: {'OK' if ok else 'MISMATCH'} passed={got.passed} "
               f"end={got.end} deduped={got.deduped} retries={got.retries} "
               f"replayed={got.replayed} unknown={got.unknown} duplicates={got.duplicates} "
-              f"asked={got.asked} denied={got.denied}"
+              f"asked={got.asked} denied={got.denied} recovered={got.recovered}"
               + ("" if ok else f" (expected {expect})"), file=out)
     return failures
 
@@ -79,11 +85,19 @@ def main(argv: list[str] | None = None, out=None) -> int:
             return 4
     scenario = SCENARIOS["outage_followup"]
     failures = 0
-    for plan, faults in FAULT_PLANS.items():
-        client = reference_client() if args.fake else OllamaClient(args.model)
-        approver = (make_approver(APPROVED_PLANS[plan]) if plan in APPROVED_PLANS
-                    else None)
-        r = run_task(client, scenario, faults=faults, approver=approver)
+    for plan in PLANS:
+        def make_client():
+            return reference_client() if args.fake else OllamaClient(args.model)
+        if plan in CRASH_PLANS:
+            with tempfile.TemporaryDirectory() as tmp:
+                first, second = crash_and_resume(make_client, scenario, CRASH_PLANS[plan],
+                                                 Path(tmp) / "journal.jsonl")
+            r = second if second is not None else first
+        else:
+            approver = (make_approver(APPROVED_PLANS[plan]) if plan in APPROVED_PLANS
+                        else None)
+            r = run_task(make_client(), scenario, faults=FAULT_PLANS[plan],
+                         approver=approver)
         print(f"[{plan}]", file=out)
         print("\n".join(report_lines(r)), file=out)
         failures += not r.passed
@@ -93,7 +107,7 @@ def main(argv: list[str] | None = None, out=None) -> int:
                 fh.write(report_json(r, "fake" if args.fake else args.model) + "\n")
     if args.fake:
         failures += run_controls(out)
-    total = len(FAULT_PLANS) + (len(CONTROLS) if args.fake else 0)
+    total = len(PLANS) + (len(CONTROLS) if args.fake else 0)
     print(f"quiz_model: {total - failures}/{total} checks passed", file=out)
     return 0 if failures == 0 else 1
 

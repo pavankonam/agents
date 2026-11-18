@@ -16,6 +16,9 @@ With an `ApprovalGate`, a sensitive write needs an approval for its exact key
 before the intent is journalled (D16 to D18). The journal lookup comes first,
 so a replayed approved write is answered without asking again; a denied or
 refused write is never sent and leaves no journal entry.
+
+After a crash, `reconcile` settles every `intent` or `unknown` action by
+reading the desk back by key before anything is sent again (D21, D22).
 """
 
 from __future__ import annotations
@@ -64,7 +67,9 @@ class Executor:
         self.deduped = 0   # repeated writes answered from the journal
         self.retries = 0   # extra attempts after a timeout
         self.replayed = 0  # attempts the service answered from its key store
-        self._calls = 0
+        self.recovered = 0    # unsettled actions the desk shows as applied (resume)
+        self.not_applied = 0  # unsettled actions the desk never applied (resume)
+        self._calls = len(journal.actions)  # unguarded keys stay unique after a resume
 
     def write(self, tool: str, args: dict[str, Any], token: str | None = None) -> Outcome:
         """Send one write. `token` is an approval granted earlier for this exact
@@ -96,7 +101,10 @@ class Executor:
             if why:
                 return Outcome(False, f"{tool} refused: {why}; nothing was sent",
                                REFUSED, key)
-        action = self.journal.begin(key, tool, args)
+            approved = self.gate.bound
+        else:
+            approved = False
+        action = self.journal.begin(key, tool, args, approved=approved)
         send_key = key if self.guard else None
         for attempt in range(1 + self.max_retries):
             self.journal.attempt(action)
@@ -121,3 +129,36 @@ class Executor:
             return Outcome(True, f"{tool} done as {action.ref}{note}: {canonical(result)}",
                            DONE, key)
         raise AssertionError("unreachable")
+
+    def reconcile(self) -> list[str]:
+        """Settle every unsettled action after a crash by reading the desk back (D21).
+
+        `intent` (the crash came before or during the send) and `unknown` (every
+        reply was lost) are both looked up by key, which the desk answers as a read.
+        Found: the write took effect, settle `done` with the desk's result, so it is
+        never sent again. Not found: nothing was applied, settle `failed`, so the
+        write may be sent once more with the same key; if an approval was already
+        used for it, the approval is restored instead of asking again (D22).
+        Without the guard there is no key to look up, so nothing is reconciled.
+        """
+        lines: list[str] = []
+        if not self.guard:
+            return lines
+        for action in self.journal.pending():
+            was = action.status
+            result = self.service.lookup(action.key)
+            if result is not None:
+                self.journal.settle(action, DONE, result, via="reconcile")
+                self.recovered += 1
+                lines.append(f"{action.ref} {action.tool} was {was}: the desk has it, "
+                             f"done {canonical(result)}")
+            else:
+                self.journal.settle(action, FAILED, error="not applied before the crash",
+                                    via="reconcile")
+                self.not_applied += 1
+                note = ""
+                if action.approved and self.gate is not None:
+                    self.gate.restore(action.key, action.tool, action.args)
+                    note = ", approval restored"
+                lines.append(f"{action.ref} {action.tool} was {was}: not applied{note}")
+        return lines

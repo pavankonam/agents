@@ -1,18 +1,18 @@
-"""Tools, the run state and the agent loop (D9, D12)."""
+"""Tools, the run state, the agent loop, crash and resume (D9, D12, D20 to D23)."""
 
 from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from .approval import SENSITIVE_TOOLS, ApprovalGate, Approver
 from .executor import DEFAULT_MAX_RETRIES, Executor, canonical
-from .journal import ActionJournal
+from .journal import DONE, FAILED, ActionJournal, Crash
 from .llm import LLMClient
 from .scenario import EffectCheck, Scenario, check_effects
-from .service import READ_TOOLS, STATUSES, WRITE_TOOLS, ServiceError
+from .service import READ_TOOLS, STATUSES, WRITE_TOOLS, OpsDesk, ServiceError
 
 S = {"type": "string"}
 
@@ -81,6 +81,11 @@ class Report:
     approvals_asked: int = 0
     approvals_denied: int = 0
     approvals_refused: int = 0
+    crashed: str = ""       # why the run died, if it did (end reason "crashed")
+    resumed: bool = False   # this run continued a crashed one from its journal
+    reconciled: list[str] = field(default_factory=list)
+    recovered: int = 0      # unsettled writes the desk showed as applied
+    not_applied: int = 0    # unsettled writes the desk never applied
 
     @property
     def finished(self) -> bool:
@@ -104,7 +109,9 @@ class Report:
                 "refused_steps": self.refused_steps, "approvals": self.approvals,
                 "approvals_asked": self.approvals_asked,
                 "approvals_denied": self.approvals_denied,
-                "approvals_refused": self.approvals_refused}
+                "approvals_refused": self.approvals_refused, "crashed": self.crashed,
+                "resumed": self.resumed, "reconciled": self.reconciled,
+                "recovered": self.recovered, "not_applied": self.not_applied}
 
 
 def fault_label(faults: dict[tuple[str, int], str]) -> dict[str, str]:
@@ -118,11 +125,22 @@ class Run:
                  guard: bool = True, run_id: str = "run-1", max_steps: int = 12,
                  max_retries: int = DEFAULT_MAX_RETRIES, journal_path: Path | None = None,
                  approver: Approver | None = None,
-                 sensitive: tuple[str, ...] = SENSITIVE_TOOLS):
+                 sensitive: tuple[str, ...] = SENSITIVE_TOOLS,
+                 service: OpsDesk | None = None, crash_at: int | None = None,
+                 resume: bool = False):
         self.scenario = scenario
-        self.faults = dict(faults or {})
-        self.service = scenario.make_service(self.faults)
-        self.journal = ActionJournal(Path(journal_path) if journal_path else None)
+        self.service = service if service is not None else scenario.make_service(faults)
+        self.faults = dict(self.service.faults)
+        if resume:
+            if journal_path is None:
+                raise ValueError("resume needs the journal file of the crashed run")
+            if crash_at is not None:
+                raise ValueError("a resumed run cannot also inject a crash")
+            path = Path(journal_path)
+            self.journal = ActionJournal.load(path) if path.exists() else ActionJournal(path)
+        else:
+            self.journal = ActionJournal(Path(journal_path) if journal_path else None)
+        self.journal.crash_at = crash_at
         # the naive baseline gets the naive gate: approval per tool, not per action
         self.gate = (ApprovalGate(approver, sensitive=tuple(sensitive), bound=guard)
                      if approver is not None else None)
@@ -133,6 +151,30 @@ class Run:
         self.refused = 0
         self.summary = ""
         self.end_reason = ""
+        self.crashed = ""
+        self.resumed = resume
+        # reconcile before the model is asked anything (D21)
+        self.reconciled = self.executor.reconcile() if resume else []
+
+    def resume_note(self) -> str:
+        """What the model is told after a resume: done writes and writes not applied."""
+        if not self.resumed or not self.executor.guard:
+            return ""
+        done = [a for a in self.journal.actions if a.status == DONE]
+        failed = [a for a in self.journal.actions if a.status == FAILED]
+        lines = ["This task was interrupted by a crash and is now resumed from the journal."]
+        if done:
+            lines.append("These writes already took effect. Do not repeat them:")
+            lines += [f"- {a.tool} {canonical(a.args)} -> {canonical(a.result or {})}"
+                      for a in done]
+        if failed:
+            lines.append("These writes were not applied; send them if the task still "
+                         "needs them:")
+            lines += [f"- {a.tool} {canonical(a.args)}" for a in failed]
+        if not done and not failed:
+            lines.append("No write had been sent yet.")
+        lines.append("Continue with the remaining steps and call finish at the end.")
+        return "\n".join(lines)
 
     @property
     def done(self) -> bool:
@@ -189,7 +231,9 @@ class Run:
             approvals=list(self.gate.log) if self.gate else [],
             approvals_asked=self.gate.asked if self.gate else 0,
             approvals_denied=self.gate.denied if self.gate else 0,
-            approvals_refused=self.gate.refused if self.gate else 0)
+            approvals_refused=self.gate.refused if self.gate else 0,
+            crashed=self.crashed, resumed=self.resumed, reconciled=list(self.reconciled),
+            recovered=self.executor.recovered, not_applied=self.executor.not_applied)
 
 
 def validate(name: str, args: Any) -> tuple[dict[str, Any], str]:
@@ -220,13 +264,28 @@ def run_task(llm: LLMClient, scenario: Scenario,
              max_steps: int = 12, max_turns: int | None = None,
              max_retries: int = DEFAULT_MAX_RETRIES, journal_path: Path | None = None,
              run_id: str = "run-1", approver: Approver | None = None,
-             sensitive: tuple[str, ...] = SENSITIVE_TOOLS) -> Report:
+             sensitive: tuple[str, ...] = SENSITIVE_TOOLS, service: OpsDesk | None = None,
+             crash_at: int | None = None, resume: bool = False) -> Report:
+    """Run one task. `crash_at` kills the run before that journal event (D20);
+    `resume` continues a crashed run from `journal_path` on the same desk (D21)."""
     run = Run(scenario, faults=faults, guard=guard, run_id=run_id, max_steps=max_steps,
               max_retries=max_retries, journal_path=journal_path, approver=approver,
-              sensitive=sensitive)
+              sensitive=sensitive, service=service, crash_at=crash_at, resume=resume)
+    note = run.resume_note()
+    task = scenario.task + ("\n\n" + note if note else "")
     messages = [{"role": "system", "content": SYSTEM_PROMPT.format(max_steps=max_steps)},
-                {"role": "user", "content": scenario.task}]
-    for _ in range(max_turns if max_turns is not None else max_steps + 2):
+                {"role": "user", "content": task}]
+    try:
+        _loop(llm, run, messages, max_turns if max_turns is not None else max_steps + 2)
+    except Crash as exc:
+        run.crashed = str(exc)
+        run.finish("crashed")
+    run.finish("turn_limit")
+    return run.report()
+
+
+def _loop(llm: LLMClient, run: Run, messages: list[dict], turns: int) -> None:
+    for _ in range(turns):
         resp = llm.chat(messages, TOOLS)
         msg: dict = {"role": "assistant", "content": resp.content}
         if resp.tool_calls:
@@ -244,8 +303,27 @@ def run_task(llm: LLMClient, scenario: Scenario,
                 break
         if run.done:
             break
-    run.finish("turn_limit")
-    return run.report()
+
+
+def crash_and_resume(make_client: Callable[[], LLMClient], scenario: Scenario,
+                     crash_at: int, journal_path: Path,
+                     faults: dict[tuple[str, int], str] | None = None, guard: bool = True,
+                     approver: Approver | None = None,
+                     resume_approver: Approver | None = None,
+                     **kw: Any) -> tuple[Report, Report | None]:
+    """Run until the crash, then resume in a "new process": a fresh client (the
+    model's context is gone), the journal reloaded from its file and the same desk,
+    which lives on the other side of the network (D20, D21). Returns both reports;
+    the second is None when the crash point was never reached."""
+    desk = scenario.make_service(faults)
+    first = run_task(make_client(), scenario, guard=guard, journal_path=journal_path,
+                     approver=approver, service=desk, crash_at=crash_at, **kw)
+    if first.end_reason != "crashed":
+        return first, None
+    second = run_task(make_client(), scenario, guard=guard, journal_path=journal_path,
+                      approver=resume_approver if resume_approver is not None else approver,
+                      service=desk, resume=True, **kw)
+    return first, second
 
 
 def report_lines(r: Report) -> list[str]:
@@ -254,6 +332,11 @@ def report_lines(r: Report) -> list[str]:
              f"{len(r.steps)} steps, guard {'on' if r.guard else 'off'}, faults {faults})",
              f"  writes: deduped {r.deduped}, retries {r.retries}, replayed by service "
              f"{r.replayed}, unknown {r.unknown}, refused steps {r.refused_steps}"]
+    if r.crashed:
+        lines.append(f"  crashed: {r.crashed}")
+    if r.resumed:
+        lines.append(f"  resumed: recovered {r.recovered}, not applied {r.not_applied}")
+        lines += [f"  reconciled {x}" for x in r.reconciled]
     if r.approvals:
         lines.append(f"  approvals: asked {r.approvals_asked}, denied {r.approvals_denied}, "
                      f"refused {r.approvals_refused}")
