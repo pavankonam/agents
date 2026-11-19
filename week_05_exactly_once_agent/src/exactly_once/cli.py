@@ -45,6 +45,8 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--no-guard", action="store_true", help="naive baseline: no keys")
     r.add_argument("--approver", choices=sorted(APPROVERS),
                    help="ask this approver before send_notice and set_status")
+    r.add_argument("--no-probe", action="store_true",
+                   help="the pager cannot list recent pages: a lost page is escalated")
     r.add_argument("--max-steps", type=int, default=12)
     r.add_argument("--journal", type=Path, help="append journal events as JSONL")
     r.add_argument("--crash-at", type=int, metavar="N",
@@ -81,19 +83,21 @@ def main(argv: list[str] | None = None, out=None) -> int:
     if args.control:
         report, _ = run_control(args.control, scenario, journal_path=args.journal)
         return _emit(args, report, f"control:{args.control}", out)
-    opts: dict = {"faults": dict(args.fault), "guard": not args.no_guard}
+    opts: dict = {"faults": dict(args.fault), "guard": not args.no_guard,
+                  "pager_probe": not args.no_probe}
     if args.approver:
         opts["approver"] = make_approver(args.approver)
     if args.desk:
         opts["service"] = (OpsDesk.load(args.desk) if args.desk.exists()
-                           else scenario.make_service(opts["faults"]))
+                           else scenario.make_service(opts["faults"],
+                                                      pager_probe=not args.no_probe))
     if args.resume:
         opts["resume"], args.journal = True, args.resume
     if args.crash_at is not None:
         opts["crash_at"] = args.crash_at
     model = args.model
     if args.fake:
-        client, model = reference_client(), "fake"
+        client, model = reference_client(scenario.name), "fake"
     else:
         ok, msg = check_ollama(args.model)
         if not ok:

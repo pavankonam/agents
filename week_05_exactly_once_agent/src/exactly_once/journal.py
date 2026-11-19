@@ -37,6 +37,7 @@ class Action:
     result: dict[str, Any] | None = None
     error: str = ""
     approved: bool = False  # an approval was used for this write (D22)
+    marker: int | None = None  # unkeyed write: pages seen before the first attempt (D26)
 
     @property
     def ref(self) -> str:
@@ -66,11 +67,13 @@ class ActionJournal:
         return [a for a in self.actions if a.status in PENDING]
 
     def begin(self, key: str, tool: str, args: dict[str, Any],
-              approved: bool = False) -> Action:
+              approved: bool = False, marker: int | None = None) -> Action:
         """Record the intent. A key seen before (a refused write asked again) reuses its action."""
         event = {"event": INTENT, "key": key, "tool": tool, "args": dict(args)}
         if approved:
             event["approved"] = True
+        if marker is not None:
+            event["marker"] = marker
         action = self.find(key)
         event["seq"] = action.seq if action else len(self.actions) + 1
         self._log(event)  # a crash here leaves no trace of the intent
@@ -78,6 +81,7 @@ class ActionJournal:
             action = Action(event["seq"], key, tool, dict(args))
             self.actions.append(action)
         action.status, action.error, action.approved = INTENT, "", approved
+        action.marker = marker
         return action
 
     def attempt(self, action: Action) -> int:
@@ -124,7 +128,8 @@ class ActionJournal:
             ev = json.loads(raw)
             kind = ev["event"]
             if kind == INTENT:
-                journal.begin(ev["key"], ev["tool"], ev["args"], ev.get("approved", False))
+                journal.begin(ev["key"], ev["tool"], ev["args"], ev.get("approved", False),
+                              ev.get("marker"))
             elif kind == "attempt":
                 journal.attempt(journal.find(ev["key"]))
             else:

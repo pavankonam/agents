@@ -65,3 +65,23 @@ Answer: The Expect describes the resumed run only (D24). The two retries and the
 Verified: the control printed `writes: deduped 3, retries 0, ... unknown 0` and `reconciled act_003 send_notice was unknown: the desk has it`; `run_control` returns the second report when the crash fired. **PASS**
 
 Day 3 result: 4/4 PASS.
+
+## Day 4 (2026-11-19)
+
+**Q14. `sev1_page`, guard on, `page_oncall:1:timeout_after`, probe available. How many pages are sent, how many attempts and probes, and what is journalled?**
+Answer: One page. The first attempt lands and its reply is lost; the executor probes `list_pages` for the same message after the marker (0), finds page 1 and settles the action `done` with `via: probe`. No retry (retries 0, probed 1), and the model is told the reply was lost but the page was confirmed by reading the pager back.
+Verified: control `page_lost_after_commit` declared `probed=1` and matched; `test_lost_reply_is_read_back_not_resent` asserts one page, `marker == 0` and `via == "probe"`. **PASS**
+
+**Q15. The team already had an identical page earlier in the day; then this run's first attempt is lost before it lands. Does the probe mistake the old page for this one?**
+Answer: No. The marker is 1 (the old page), and the probe only looks at pages after it, so it finds nothing and one retry sends the page: two pages on the pager in total, one from this run, status `done` after 2 attempts.
+Verified: ran the executor on a desk with one earlier page and `page_oncall:2:timeout_before`: `done ... after 2 attempts: {"page_no":2}`, probed 1, retries 1, marker 1, two pages. `test_probe_only_counts_pages_after_the_marker`. **PASS**
+
+**Q16. `page_no_probe_lost`: no history API, the page is lost before it lands, and the model asks for the page twice. What happens and why does the run fail?**
+Answer: The first timeout is settled `unknown` at once without a retry, and the report lists one `ESCALATE` line. The model's second page request hits the journal (`unknown`) and is not sent (deduped 1). No page was ever applied, so the effect check reports the page missing and the run fails. The summary from the script still claims payments was paged, which the day 5 rubric (unknown outcomes surfaced in the finish summary) is meant to catch.
+Verified: `run --control page_no_probe_lost` printed `deduped 1, ... unknown 1, probed 0`, one `ESCALATE:` line, effects #1 create and #2 notice only, and `missing: page_oncall(...)`. **PASS**
+
+**Q17. `page_crash_probe` crashes before journal event 6. What is on the pager and in the journal at the crash, and how does the resume settle the page?**
+Answer: Events 1 to 3 are the ticket (intent, attempt, done), 4 is the page intent with `marker: 0`, 5 its attempt; the page landed, but the crash came before `done`. The resume reconciles the page by probing the pager after marker 0, finds page 1 and settles it `done` (recovered 1, probed 1). The replayed script's create and page are answered from the journal (deduped 2), only the notice is sent, and the run passes with one page.
+Verified: `run --control page_crash_probe` printed `deduped 2, ... probed 1`, `recovered 1, not applied 0` and `reconciled act_002 page_oncall was intent: the desk has it, done {"page_no":1,"team":"payments"}`. **PASS**
+
+Day 4 result: 4/4 PASS.

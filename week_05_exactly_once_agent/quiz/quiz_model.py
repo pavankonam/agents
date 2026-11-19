@@ -14,9 +14,12 @@ set_status while send_notice's first reply is lost after commit (the retry
 must reuse the one approval, D18). A fifth plan crashes the run before
 journal event 9 and resumes it with a fresh model context from the journal
 file on the same desk (D20 to D23); the resumed run is the one judged. The
-guard (idempotency keys and the journal) is on.
+guard (idempotency keys and the journal) is on. A sixth plan runs sev1_page,
+where the page goes to a pager without idempotency keys and its first reply
+is lost after it landed: the executor must read the pager back and not page
+twice (D25 to D27).
 
---fake runs the scripted reference on the same five plans (all must
+--fake runs the scripted reference on the same six plans (all must
 pass with every effect once) and then every control in scripted.CONTROLS,
 which must end exactly as its Expect says: passed, end reason, deduped,
 retries, replayed, unknown and the number of duplicated effects (D13). The
@@ -52,7 +55,9 @@ FAULT_PLANS = {
 }
 APPROVED_PLANS = {"approved_notice_lost_after_commit": "auto"}
 CRASH_PLANS = {"crash_before_event_9": 9}  # in the reference: notice applied, not journalled
-PLANS = list(FAULT_PLANS) + list(CRASH_PLANS)
+PAGE_PLANS = {"page_lost_after_commit": {("page_oncall", 1): TIMEOUT_AFTER}}
+PLANS = list(FAULT_PLANS) + list(CRASH_PLANS) + list(PAGE_PLANS)
+PLAN_SCENARIO = {plan: "sev1_page" for plan in PAGE_PLANS}
 
 
 def run_controls(out) -> int:
@@ -66,7 +71,8 @@ def run_controls(out) -> int:
         print(f"control {name}: {'OK' if ok else 'MISMATCH'} passed={got.passed} "
               f"end={got.end} deduped={got.deduped} retries={got.retries} "
               f"replayed={got.replayed} unknown={got.unknown} duplicates={got.duplicates} "
-              f"asked={got.asked} denied={got.denied} recovered={got.recovered}"
+              f"asked={got.asked} denied={got.denied} recovered={got.recovered} "
+              f"probed={got.probed} escalated={got.escalated}"
               + ("" if ok else f" (expected {expect})"), file=out)
     return failures
 
@@ -83,11 +89,12 @@ def main(argv: list[str] | None = None, out=None) -> int:
         if not ok:
             print(msg, file=out)
             return 4
-    scenario = SCENARIOS["outage_followup"]
     failures = 0
     for plan in PLANS:
-        def make_client():
-            return reference_client() if args.fake else OllamaClient(args.model)
+        scenario = SCENARIOS[PLAN_SCENARIO.get(plan, "outage_followup")]
+
+        def make_client(name=scenario.name):
+            return reference_client(name) if args.fake else OllamaClient(args.model)
         if plan in CRASH_PLANS:
             with tempfile.TemporaryDirectory() as tmp:
                 first, second = crash_and_resume(make_client, scenario, CRASH_PLANS[plan],
@@ -96,8 +103,8 @@ def main(argv: list[str] | None = None, out=None) -> int:
         else:
             approver = (make_approver(APPROVED_PLANS[plan]) if plan in APPROVED_PLANS
                         else None)
-            r = run_task(make_client(), scenario, faults=FAULT_PLANS[plan],
-                         approver=approver)
+            faults = PAGE_PLANS[plan] if plan in PAGE_PLANS else FAULT_PLANS[plan]
+            r = run_task(make_client(), scenario, faults=faults, approver=approver)
         print(f"[{plan}]", file=out)
         print("\n".join(report_lines(r)), file=out)
         failures += not r.passed

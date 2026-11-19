@@ -39,6 +39,16 @@ flowchart TD
     DU --> L
     UN --> L
     F --> L
+    I -->|page_oncall: no keys| PG[marker = pages the team has<br/>journalled with the intent]
+    PG --> PA[journal: attempt, send without key]
+    PA -->|ok| OK
+    PA -->|timeout| PB{pager can be read?}
+    PB -->|no| ES[journal: unknown<br/>ESCALATE to a human, never retried]
+    PB -->|yes| PR{same page after marker?}
+    PR -->|found| OK
+    PR -->|not found, retries left| PA
+    PR -->|not found, none left| F
+    ES --> L
     I -.->|crash_at N: die before<br/>journal event N| X[end: crashed, exit 3<br/>desk and journal file survive]
     X -.-> RS
     E --> V[check_effects on the service's effect list<br/>missing, duplicate, unexpected]
@@ -47,7 +57,7 @@ flowchart TD
 
 ## How it works
 
-1. The model gets the task and seven tools: two reads, four writes and `finish`.
+1. The model gets the task and nine tools: three reads (`list_tickets`, `get_ticket`, `list_pages`), five writes and `finish`.
 2. `Run.call` validates the arguments (strings, required fields, status enum) and strips whitespace.
 3. Reads go straight to the `OpsDesk`. Writes go through the `Executor`.
 4. With the guard on, the executor hashes the run id, tool and canonical arguments into a key. If the journal already has that key as `done`, the stored result is returned and nothing is sent; if it is `unknown`, the write is refused.
@@ -58,6 +68,20 @@ flowchart TD
 9. With `--no-guard` there is no key and no journal lookup, so a retry after commit or a repeated call applies twice, and the gate approves per tool, so a replayed approved write passes unasked. The controls show all three.
 
 10. Crash and resume (day 3): `crash_at=N` kills the run just before it writes journal event N, so the desk may hold a write the journal never settled. `resume` reloads the journal file with the same run id, reads every `intent` or `unknown` action back from the desk by key, settles it `done` (found) or `failed` (not found, may be sent once), restores a used approval for a write that never landed, and tells the model what is already done. Without the guard there is no key to read back, so the restart repeats everything.
+
+11. Writes without keys (day 4): `page_oncall` goes to a pager that ignores idempotency keys, so a resend is always a second page. Before the first attempt the executor reads how many pages the team already has (the marker) and journals it with the intent. After a timeout it probes `list_pages` for the same message after the marker: found means the page landed (settle `done`, never resend), not found means one more attempt is safe. If the pager cannot be read (`--no-probe`), a timeout is settled `unknown` at once, never retried, and listed as `ESCALATE` in the report so a human checks. A resume after a crash probes from the journalled marker in the same way, or escalates when it cannot.
+
+## Pager outcomes (sev1_page, guard on)
+
+| Fault on the page | Probe available | Result |
+| --- | --- | --- |
+| reply lost after it landed | yes | probe finds it: `done`, one page, no retry |
+| lost before it landed | yes | probe finds nothing: one retry, one page |
+| lost every time | yes | three probes find nothing: `failed`, no page |
+| reply lost after it landed | no | `unknown`, escalated, one page, not retried |
+| lost before it landed | no | `unknown`, escalated, no page (missing, never guessed) |
+| crash after it landed, before `done` | yes | resume probes from the marker: `done` |
+| reply lost after it landed, guard off | (not used) | blind retry: two pages |
 
 ## Crash points (reference run, 12 journal events)
 

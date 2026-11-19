@@ -25,7 +25,7 @@ def test_every_control_ends_as_declared(name):
 def test_tools_schema_names():
     assert [t["function"]["name"] for t in TOOLS] == [
         "list_tickets", "get_ticket", "create_ticket", "add_comment", "send_notice",
-        "set_status", "finish"]
+        "set_status", "page_oncall", "list_pages", "finish"]
 
 
 def test_validate_strips_and_checks():

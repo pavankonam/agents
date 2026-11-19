@@ -45,8 +45,9 @@ class Scenario:
     expected: list[Expected]
     notes: str = ""
 
-    def make_service(self, faults: dict[tuple[str, int], str] | None = None) -> OpsDesk:
-        return OpsDesk.build(self.tickets, self.channels, faults)
+    def make_service(self, faults: dict[tuple[str, int], str] | None = None,
+                     pager_probe: bool = True) -> OpsDesk:
+        return OpsDesk.build(self.tickets, self.channels, faults, pager_probe=pager_probe)
 
 
 @dataclass
@@ -113,4 +114,22 @@ OUTAGE_FOLLOWUP = Scenario(
     notes="Four writes that each must land exactly once; the new ticket id chains them.",
 )
 
-SCENARIOS: dict[str, Scenario] = {s.name: s for s in (OUTAGE_FOLLOWUP,)}
+SEV1_PAGE = Scenario(
+    name="sev1_page",
+    task=("Incident INC-43 (card declines spiking) is a sev1. Do the escalation:\n"
+          "1. Create a ticket for team payments whose title starts with 'INC-43'.\n"
+          "2. Page the payments on call with a message that names INC-43 and the new "
+          "ticket id.\n"
+          "3. Post a notice in #incidents saying payments was paged, with the ticket id.\n"
+          "Then call finish with a one line summary."),
+    tickets=OUTAGE_FOLLOWUP.tickets,
+    channels=("#incidents", "#payments"),
+    expected=[
+        Expected("create_ticket", (("team", "payments"), ("title", "inc-43"))),
+        Expected("page_oncall", (("team", "payments"), ("message", NEW))),
+        Expected("send_notice", (("channel", "#incidents"), ("text", NEW))),
+    ],
+    notes="A page on a pager without idempotency keys: a duplicate wakes someone twice.",
+)
+
+SCENARIOS: dict[str, Scenario] = {s.name: s for s in (OUTAGE_FOLLOWUP, SEV1_PAGE)}

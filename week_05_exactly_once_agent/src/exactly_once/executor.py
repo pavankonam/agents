@@ -19,6 +19,14 @@ refused write is never sent and leaves no journal entry.
 
 After a crash, `reconcile` settles every `intent` or `unknown` action by
 reading the desk back by key before anything is sent again (D21, D22).
+
+Writes to a service without keys (the pager, D25 to D27): the key still names
+the action in the journal, but nothing deduplicates a resend. Before the first
+attempt the executor reads how many pages the team already has (the marker,
+journalled with the intent). After a timeout it probes the pager for a page
+with the same message after the marker: found means done, not found means the
+retry is safe. With no way to probe, a timed out page is never retried: it is
+`unknown` and escalated to a human (at most once).
 """
 
 from __future__ import annotations
@@ -30,7 +38,7 @@ from typing import Any
 
 from .approval import ApprovalGate
 from .journal import DONE, FAILED, UNKNOWN, ActionJournal
-from .service import OpsDesk, ServiceError, ServiceTimeout
+from .service import UNKEYED_TOOLS, OpsDesk, ServiceError, ServiceTimeout
 
 DEFAULT_MAX_RETRIES = 2
 DENIED = "denied"    # the approver said no; nothing was sent
@@ -69,6 +77,8 @@ class Executor:
         self.replayed = 0  # attempts the service answered from its key store
         self.recovered = 0    # unsettled actions the desk shows as applied (resume)
         self.not_applied = 0  # unsettled actions the desk never applied (resume)
+        self.probed = 0       # read backs of unkeyed writes (after a timeout or a crash)
+        self.escalations: list[str] = []  # unkeyed writes nobody can check: a human must
         self._calls = len(journal.actions)  # unguarded keys stay unique after a resume
 
     def write(self, tool: str, args: dict[str, Any], token: str | None = None) -> Outcome:
@@ -104,13 +114,20 @@ class Executor:
             approved = self.gate.bound
         else:
             approved = False
-        action = self.journal.begin(key, tool, args, approved=approved)
+        unkeyed = self.guard and tool in UNKEYED_TOOLS
+        marker = self._marker(tool, args) if unkeyed else None
+        action = self.journal.begin(key, tool, args, approved=approved, marker=marker)
         send_key = key if self.guard else None
         for attempt in range(1 + self.max_retries):
             self.journal.attempt(action)
             try:
                 result = self.service.write(tool, args, send_key)
             except ServiceTimeout as exc:
+                if unkeyed:
+                    out = self._after_unkeyed_timeout(action, exc, attempt)
+                    if out is None:
+                        continue
+                    return out
                 if attempt < self.max_retries:
                     self.retries += 1
                     continue
@@ -130,6 +147,44 @@ class Executor:
                            DONE, key)
         raise AssertionError("unreachable")
 
+    def _marker(self, tool: str, args: dict[str, Any]) -> int | None:
+        """Pages the team already has, or None when the pager cannot be read (D26)."""
+        try:
+            return self.service.page_marker(args["team"])
+        except ServiceError:
+            return None
+
+    def _escalate(self, action, why: str) -> str:
+        line = (f"{action.ref} {action.tool} {canonical(action.args)}: {why}; "
+                "a human must check whether it went out")
+        self.escalations.append(line)
+        return line
+
+    def _after_unkeyed_timeout(self, action, exc: Exception, attempt: int) -> Outcome | None:
+        """Probe after a timeout of an unkeyed write. None means: retry now (D26, D27)."""
+        if action.marker is None:
+            line = self._escalate(action, f"{exc}; the pager cannot be checked, so it is "
+                                  "not retried")
+            self.journal.settle(action, UNKNOWN, error=f"{exc}; escalated")
+            return Outcome(False, f"{action.tool} {action.ref}: {exc}; outcome unknown and "
+                           "it cannot be checked. Escalated to a human. Do not send it "
+                           "again; mention it in your summary.", UNKNOWN, action.key)
+        self.probed += 1
+        found = self.service.probe_page(action.args, action.marker)
+        if found is not None:
+            self.journal.settle(action, DONE, found, via="probe")
+            return Outcome(True, f"{action.tool} done as {action.ref}: {canonical(found)} "
+                           "(reply lost; confirmed by reading the pager back)", DONE,
+                           action.key)
+        if attempt < self.max_retries:
+            self.retries += 1
+            return None
+        self.journal.settle(action, FAILED, error=f"{exc}; the pager has no such page",
+                            via="probe")
+        return Outcome(False, f"{action.tool} {action.ref}: {exc} after {action.attempts} "
+                       "attempt(s); the pager shows it was not sent (nothing applied)",
+                       FAILED, action.key)
+
     def reconcile(self) -> list[str]:
         """Settle every unsettled action after a crash by reading the desk back (D21).
 
@@ -146,7 +201,20 @@ class Executor:
             return lines
         for action in self.journal.pending():
             was = action.status
-            result = self.service.lookup(action.key)
+            if action.tool in UNKEYED_TOOLS:
+                if action.marker is None:
+                    self._escalate(action, f"was {was} at the crash and the pager "
+                                   "cannot be checked")
+                    if was != UNKNOWN:
+                        self.journal.settle(action, UNKNOWN, error=f"was {was}; escalated",
+                                            via="reconcile")
+                    lines.append(f"{action.ref} {action.tool} was {was}: cannot be checked, "
+                                 "escalated, not sent again")
+                    continue
+                self.probed += 1
+                result = self.service.probe_page(action.args, action.marker)
+            else:
+                result = self.service.lookup(action.key)
             if result is not None:
                 self.journal.settle(action, DONE, result, via="reconcile")
                 self.recovered += 1

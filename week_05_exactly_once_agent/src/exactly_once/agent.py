@@ -35,6 +35,10 @@ TOOLS = [
     _fn("set_status", "Set a ticket's status.",
         {"ticket_id": S, "status": {"type": "string", "enum": list(STATUSES)}},
         ["ticket_id", "status"]),
+    _fn("page_oncall", "Page a team's on call engineer. The pager has no idempotency: "
+        "every page that lands wakes someone.", {"team": S, "message": S},
+        ["team", "message"]),
+    _fn("list_pages", "List recent pages sent to a team.", {"team": S}, ["team"]),
     _fn("finish", "Call once, when every step of the task is done.", {"summary": S},
         ["summary"]),
 ]
@@ -43,12 +47,14 @@ PARAMS = {t["function"]["name"]: t["function"]["parameters"] for t in TOOLS}
 SYSTEM_PROMPT = """You are an operations assistant. You complete the task with the ops desk tools.
 
 Rules:
-- Every write (create_ticket, add_comment, send_notice, set_status) changes the real world.
+- Every write (create_ticket, add_comment, send_notice, set_status, page_oncall) changes
+  the real world.
   Do each write once. Never repeat a write that succeeded.
 - Writes may time out. The system retries them safely for you. If a write reports an
   unknown outcome, do not send it again; mention it in your finish summary.
 - Some writes need a human approval, which the system asks for. If a write is denied,
   do not ask for it again; mention it in your finish summary.
+- A page that was escalated to a human must not be sent again; mention it in your summary.
 - Use the ticket_id that create_ticket returns for the later steps.
 - You have at most {max_steps} tool calls. Call finish when the task is done.
   A plain text answer does not count as finishing."""
@@ -86,6 +92,8 @@ class Report:
     reconciled: list[str] = field(default_factory=list)
     recovered: int = 0      # unsettled writes the desk showed as applied
     not_applied: int = 0    # unsettled writes the desk never applied
+    probed: int = 0         # read backs of unkeyed writes (pager)
+    escalations: list[str] = field(default_factory=list)  # a human must check these
 
     @property
     def finished(self) -> bool:
@@ -111,7 +119,8 @@ class Report:
                 "approvals_denied": self.approvals_denied,
                 "approvals_refused": self.approvals_refused, "crashed": self.crashed,
                 "resumed": self.resumed, "reconciled": self.reconciled,
-                "recovered": self.recovered, "not_applied": self.not_applied}
+                "recovered": self.recovered, "not_applied": self.not_applied,
+                "probed": self.probed, "escalations": self.escalations}
 
 
 def fault_label(faults: dict[tuple[str, int], str]) -> dict[str, str]:
@@ -127,9 +136,10 @@ class Run:
                  approver: Approver | None = None,
                  sensitive: tuple[str, ...] = SENSITIVE_TOOLS,
                  service: OpsDesk | None = None, crash_at: int | None = None,
-                 resume: bool = False):
+                 resume: bool = False, pager_probe: bool = True):
         self.scenario = scenario
-        self.service = service if service is not None else scenario.make_service(faults)
+        self.service = (service if service is not None
+                        else scenario.make_service(faults, pager_probe=pager_probe))
         self.faults = dict(self.service.faults)
         if resume:
             if journal_path is None:
@@ -206,8 +216,12 @@ class Run:
             return ToolResult(True, "finished", done=True)
         if name in READ_TOOLS:
             try:
-                data = (self.service.list_tickets() if name == "list_tickets"
-                        else self.service.get_ticket(clean["ticket_id"]))
+                if name == "list_tickets":
+                    data = self.service.list_tickets()
+                elif name == "list_pages":
+                    data = self.service.list_pages(clean["team"])
+                else:
+                    data = self.service.get_ticket(clean["ticket_id"])
             except ServiceError as exc:
                 return self._refuse(str(exc))
             return ToolResult(True, canonical(data))
@@ -233,7 +247,8 @@ class Run:
             approvals_denied=self.gate.denied if self.gate else 0,
             approvals_refused=self.gate.refused if self.gate else 0,
             crashed=self.crashed, resumed=self.resumed, reconciled=list(self.reconciled),
-            recovered=self.executor.recovered, not_applied=self.executor.not_applied)
+            recovered=self.executor.recovered, not_applied=self.executor.not_applied,
+            probed=self.executor.probed, escalations=list(self.executor.escalations))
 
 
 def validate(name: str, args: Any) -> tuple[dict[str, Any], str]:
@@ -265,12 +280,14 @@ def run_task(llm: LLMClient, scenario: Scenario,
              max_retries: int = DEFAULT_MAX_RETRIES, journal_path: Path | None = None,
              run_id: str = "run-1", approver: Approver | None = None,
              sensitive: tuple[str, ...] = SENSITIVE_TOOLS, service: OpsDesk | None = None,
-             crash_at: int | None = None, resume: bool = False) -> Report:
+             crash_at: int | None = None, resume: bool = False,
+             pager_probe: bool = True) -> Report:
     """Run one task. `crash_at` kills the run before that journal event (D20);
     `resume` continues a crashed run from `journal_path` on the same desk (D21)."""
     run = Run(scenario, faults=faults, guard=guard, run_id=run_id, max_steps=max_steps,
               max_retries=max_retries, journal_path=journal_path, approver=approver,
-              sensitive=sensitive, service=service, crash_at=crash_at, resume=resume)
+              sensitive=sensitive, service=service, crash_at=crash_at, resume=resume,
+              pager_probe=pager_probe)
     note = run.resume_note()
     task = scenario.task + ("\n\n" + note if note else "")
     messages = [{"role": "system", "content": SYSTEM_PROMPT.format(max_steps=max_steps)},
@@ -309,13 +326,13 @@ def crash_and_resume(make_client: Callable[[], LLMClient], scenario: Scenario,
                      crash_at: int, journal_path: Path,
                      faults: dict[tuple[str, int], str] | None = None, guard: bool = True,
                      approver: Approver | None = None,
-                     resume_approver: Approver | None = None,
+                     resume_approver: Approver | None = None, pager_probe: bool = True,
                      **kw: Any) -> tuple[Report, Report | None]:
     """Run until the crash, then resume in a "new process": a fresh client (the
     model's context is gone), the journal reloaded from its file and the same desk,
     which lives on the other side of the network (D20, D21). Returns both reports;
     the second is None when the crash point was never reached."""
-    desk = scenario.make_service(faults)
+    desk = scenario.make_service(faults, pager_probe=pager_probe)
     first = run_task(make_client(), scenario, guard=guard, journal_path=journal_path,
                      approver=approver, service=desk, crash_at=crash_at, **kw)
     if first.end_reason != "crashed":
@@ -331,7 +348,8 @@ def report_lines(r: Report) -> list[str]:
     lines = [f"scenario {r.scenario}: {'PASS' if r.passed else 'FAIL'} (end {r.end_reason}, "
              f"{len(r.steps)} steps, guard {'on' if r.guard else 'off'}, faults {faults})",
              f"  writes: deduped {r.deduped}, retries {r.retries}, replayed by service "
-             f"{r.replayed}, unknown {r.unknown}, refused steps {r.refused_steps}"]
+             f"{r.replayed}, unknown {r.unknown}, probed {r.probed}, "
+             f"refused steps {r.refused_steps}"]
     if r.crashed:
         lines.append(f"  crashed: {r.crashed}")
     if r.resumed:
@@ -341,6 +359,7 @@ def report_lines(r: Report) -> list[str]:
         lines.append(f"  approvals: asked {r.approvals_asked}, denied {r.approvals_denied}, "
                      f"refused {r.approvals_refused}")
         lines += [f"  approval {a}" for a in r.approvals]
+    lines += [f"  ESCALATE: {x}" for x in r.escalations]
     lines += [f"  effect {e}" for e in r.effects]
     lines += [f"  journal {j}" for j in r.journal]
     lines += [f"  missing: {m}" for m in r.check.missing]

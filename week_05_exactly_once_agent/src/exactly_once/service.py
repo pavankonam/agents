@@ -18,8 +18,10 @@ TIMEOUT_AFTER = "timeout_after"    # the service applies it, then the reply is l
 ERROR = "error"                    # the service refuses it (503), nothing is applied
 FAULT_KINDS = (TIMEOUT_BEFORE, TIMEOUT_AFTER, ERROR)
 
-WRITE_TOOLS = ("create_ticket", "add_comment", "send_notice", "set_status")
-READ_TOOLS = ("list_tickets", "get_ticket")
+WRITE_TOOLS = ("create_ticket", "add_comment", "send_notice", "set_status", "page_oncall")
+READ_TOOLS = ("list_tickets", "get_ticket", "list_pages")
+# the pager has no idempotency support: keys are never sent to it (D25)
+UNKEYED_TOOLS = ("page_oncall",)
 STATUSES = ("open", "in_progress", "resolved")
 
 
@@ -51,12 +53,15 @@ class OpsDesk:
     attempts: dict[str, int] = field(default_factory=dict)
     effects: list[Effect] = field(default_factory=list)
     _by_key: dict[str, dict] = field(default_factory=dict)
+    pager_probe: bool = True  # the pager can list recent pages (D26)
 
     @classmethod
     def build(cls, tickets: list[dict], channels: tuple[str, ...],
-              faults: dict[tuple[str, int], str] | None = None) -> "OpsDesk":
+              faults: dict[tuple[str, int], str] | None = None,
+              pager_probe: bool = True) -> "OpsDesk":
         return cls(tickets={t["id"]: copy.deepcopy(t) for t in tickets},
-                   channels=tuple(channels), faults=dict(faults or {}))
+                   channels=tuple(channels), faults=dict(faults or {}),
+                   pager_probe=pager_probe)
 
     # reads (never faulted on day 1)
     def list_tickets(self) -> list[dict]:
@@ -67,6 +72,27 @@ class OpsDesk:
         if ticket_id not in self.tickets:
             raise ServiceError(f"unknown ticket {ticket_id!r}")
         return copy.deepcopy(self.tickets[ticket_id])
+
+    def list_pages(self, team: str | None = None) -> list[dict]:
+        """Recent pages, oldest first (D26). A read, never faulted. A pager without a
+        history API refuses it, which is what makes the executor stay at most once."""
+        if not self.pager_probe:
+            raise ServiceError("this pager has no history API; pages cannot be listed")
+        pages = [e for e in self.effects if e.kind == "page_oncall"]
+        return [{"page_no": i + 1, "team": e.data["team"], "message": e.data["message"]}
+                for i, e in enumerate(pages) if team is None or e.data["team"] == team]
+
+    def page_marker(self, team: str) -> int:
+        """How many pages the team has had so far: the probe only looks after this."""
+        return len(self.list_pages(team))
+
+    def probe_page(self, args: dict[str, Any], after: int) -> dict | None:
+        """Read back an unkeyed page: a page to the same team with the same message,
+        sent after `after` (the marker taken before the first attempt). None: not sent."""
+        for page in self.list_pages(args["team"])[after:]:
+            if page["message"] == args["message"]:
+                return {"team": page["team"], "page_no": page["page_no"]}
+        return None
 
     def lookup(self, key: str) -> dict | None:
         """Read back the stored result of a write by its idempotency key (D21).
@@ -81,7 +107,7 @@ class OpsDesk:
                 "attempts": self.attempts,
                 "effects": [{"seq": e.seq, "kind": e.kind, "data": e.data, "key": e.key}
                             for e in self.effects],
-                "by_key": self._by_key}
+                "by_key": self._by_key, "pager_probe": self.pager_probe}
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> "OpsDesk":
@@ -91,7 +117,8 @@ class OpsDesk:
             faults[(tool, int(n))] = kind
         desk = cls(tickets=copy.deepcopy(d["tickets"]), channels=tuple(d["channels"]),
                    faults=faults, attempts=dict(d.get("attempts", {})),
-                   effects=[Effect(**e) for e in d.get("effects", [])])
+                   effects=[Effect(**e) for e in d.get("effects", [])],
+                   pager_probe=d.get("pager_probe", True))
         desk._by_key = copy.deepcopy(d.get("by_key", {}))
         return desk
 
@@ -117,6 +144,8 @@ class OpsDesk:
             raise ServiceTimeout(f"{tool} timed out")
         if fault == ERROR:
             raise ServiceError(f"{tool}: service unavailable (503)")
+        if tool in UNKEYED_TOOLS:
+            key = None  # the pager ignores keys: every call that lands is a new page
         if key is not None and key in self._by_key:
             result = dict(self._by_key[key], replayed=True)
         else:
@@ -154,6 +183,9 @@ class OpsDesk:
                                    f"channels: {', '.join(self.channels)}")
             notices = sum(1 for e in self.effects if e.kind == "send_notice")
             result = {"channel": args["channel"], "notice_no": notices + 1}
+        elif tool == "page_oncall":
+            pages = sum(1 for e in self.effects if e.kind == "page_oncall")
+            result = {"team": args["team"], "page_no": pages + 1}
         else:  # set_status
             if args["status"] not in STATUSES:
                 raise ServiceError(f"status must be one of {', '.join(STATUSES)}")

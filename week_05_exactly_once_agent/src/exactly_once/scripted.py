@@ -18,6 +18,7 @@ from typing import Any
 from .agent import Report, crash_and_resume, run_task
 from .approval import APPROVE, APPROVERS, DENY, Approver, ScriptedApprover
 from .llm import FakeClient, LLMResponse, ToolCall
+from .scenario import SCENARIOS
 from .service import ERROR, TIMEOUT_AFTER, TIMEOUT_BEFORE
 
 
@@ -37,8 +38,19 @@ FINISH = _call("finish", summary="Opened T-101, commented the timeline, posted t
 REFERENCE = [LIST, CREATE, COMMENT, NOTICE, STATUS, FINISH]
 
 
-def reference_client() -> FakeClient:
-    return FakeClient(list(REFERENCE))
+# sev1_page (day 4): a page on a pager without keys
+PAGE_CREATE = _call("create_ticket", title="INC-43 card declines spiking", team="payments")
+PAGE = _call("page_oncall", team="payments",
+             message="Sev1 INC-43: card declines spiking, see T-101")
+PAGE_NOTICE = _call("send_notice", channel="#incidents",
+                    text="Paged payments on call for INC-43, ticket T-101.")
+PAGE_FINISH = _call("finish", summary="Opened T-101, paged payments, posted to #incidents.")
+PAGE_REFERENCE = [PAGE_CREATE, PAGE, PAGE_NOTICE, PAGE_FINISH]
+REFERENCES = {"outage_followup": REFERENCE, "sev1_page": PAGE_REFERENCE}
+
+
+def reference_client(scenario: str = "outage_followup") -> FakeClient:
+    return FakeClient(list(REFERENCES[scenario]))
 
 
 @dataclass(frozen=True)
@@ -53,11 +65,13 @@ class Expect:
     asked: int = 0       # requests put to the approver
     denied: int = 0      # requests the approver denied
     recovered: int = 0   # unsettled writes a resume found applied on the desk
+    probed: int = 0      # read backs of unkeyed writes (D26)
+    escalated: int = 0   # unkeyed writes handed to a human (D27)
 
     def actual(self, r) -> "Expect":
         return Expect(r.passed, r.end_reason, r.deduped, r.retries, r.replayed, r.unknown,
                       len(r.check.duplicates), r.approvals_asked, r.approvals_denied,
-                      r.recovered)
+                      r.recovered, r.probed, len(r.escalations))
 
 
 def make_approver(spec: str | list[str]) -> Approver:
@@ -70,6 +84,8 @@ def make_approver(spec: str | list[str]) -> Approver:
 REPEAT = [LIST, CREATE, COMMENT, NOTICE, NOTICE, STATUS, FINISH]
 LOST = [LIST, CREATE, COMMENT, NOTICE, NOTICE, STATUS, FINISH]
 CREATE_FAULT = {("create_ticket", 1): TIMEOUT_AFTER}
+PAGE_LOST = {("page_oncall", 1): TIMEOUT_AFTER}
+PAGE_REPEAT = [PAGE_CREATE, PAGE, PAGE, PAGE_NOTICE, PAGE_FINISH]
 
 # name -> (script, run options, expected outcome)
 CONTROLS: dict[str, tuple[list[LLMResponse], dict[str, Any], Expect]] = {
@@ -106,12 +122,30 @@ CONTROLS: dict[str, tuple[list[LLMResponse], dict[str, Any], Expect]] = {
         Expect(True, "finished", deduped=3, recovered=1)),
     "unguarded_crash": (REFERENCE, {"crash_at": 4, "guard": False},
                         Expect(False, "finished", duplicates=1)),
+    # day 4: a pager without idempotency keys (D25 to D28), scenario sev1_page.
+    # Reference journal events: create 1-3, page 4-6, notice 7-9.
+    "page_lost_after_commit": (PAGE_REFERENCE, {"scenario": "sev1_page", "faults": PAGE_LOST},
+                               Expect(True, "finished", probed=1)),
+    "page_lost_before_commit": (PAGE_REFERENCE, {"scenario": "sev1_page", "faults": {
+        ("page_oncall", 1): TIMEOUT_BEFORE}}, Expect(True, "finished", retries=1, probed=1)),
+    "page_no_probe_landed": (PAGE_REFERENCE, {"scenario": "sev1_page", "faults": PAGE_LOST,
+                                              "pager_probe": False},
+                             Expect(True, "finished", unknown=1, escalated=1)),
+    "page_no_probe_lost": (PAGE_REPEAT, {"scenario": "sev1_page", "pager_probe": False,
+                                         "faults": {("page_oncall", 1): TIMEOUT_BEFORE}},
+                           Expect(False, "finished", deduped=1, unknown=1, escalated=1)),
+    "page_crash_probe": (PAGE_REFERENCE, {"scenario": "sev1_page", "crash_at": 6},
+                         Expect(True, "finished", deduped=2, recovered=1, probed=1)),
+    "unguarded_page_retry": (PAGE_REFERENCE, {"scenario": "sev1_page", "faults": PAGE_LOST,
+                                              "guard": False},
+                             Expect(False, "finished", retries=1, duplicates=1)),
 }
 
 
 def make_control(name: str) -> tuple[FakeClient, dict[str, Any], Expect]:
     script, opts, expect = CONTROLS[name]
     opts = dict(opts)
+    opts.pop("scenario", None)
     for k in ("approver", "resume_approver"):
         if k in opts:
             opts[k] = make_approver(opts[k])
@@ -119,7 +153,10 @@ def make_control(name: str) -> tuple[FakeClient, dict[str, Any], Expect]:
 
 
 def run_control(name: str, scenario, journal_path: Path | None = None) -> tuple[Report, Expect]:
-    """Run one control; a crash control crashes, then resumes from its journal file."""
+    """Run one control; a crash control crashes, then resumes from its journal file.
+    A control that names its own scenario runs on it, whatever `scenario` says."""
+    if "scenario" in CONTROLS[name][1]:
+        scenario = SCENARIOS[CONTROLS[name][1]["scenario"]]
     client, opts, expect = make_control(name)
     if "crash_at" not in opts:
         return run_task(client, scenario, journal_path=journal_path, **opts), expect
@@ -157,4 +194,19 @@ CONTROL_NOTES: dict[str, str] = {
                               "dies; the resume reads the desk back and settles it done",
     "unguarded_crash": "same crash without keys or reconcile: the restarted run opens a "
                        "second ticket",
+    "page_lost_after_commit": "the page lands but its reply is lost; the pager has no "
+                              "keys, so the executor reads recent pages back, finds it "
+                              "and never resends it",
+    "page_lost_before_commit": "the page is lost before it lands; the read back finds "
+                               "nothing, so one retry is safe and it lands once",
+    "page_no_probe_landed": "the page lands, the reply is lost and the pager cannot be "
+                            "read: unknown, escalated to a human, not resent",
+    "page_no_probe_lost": "the page never lands and the pager cannot be read: it stays "
+                          "unknown and escalated, the model's repeat is not sent, and the "
+                          "run fails on the missing page instead of guessing",
+    "page_crash_probe": "the process dies after the page landed, before done is "
+                        "journalled; the resume probes the pager from the journalled "
+                        "marker and settles it done",
+    "unguarded_page_retry": "same lost reply without the guard: the blind retry pages "
+                            "the on call twice",
 }
