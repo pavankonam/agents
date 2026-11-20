@@ -51,8 +51,10 @@ flowchart TD
     ES --> L
     I -.->|crash_at N: die before<br/>journal event N| X[end: crashed, exit 3<br/>desk and journal file survive]
     X -.-> RS
-    E --> V[check_effects on the service's effect list<br/>missing, duplicate, unexpected]
-    V --> P[PASS when finished and every expected effect happened once]
+    E --> B[bind_tickets: each expected create binds<br/>$new or $second by team and title]
+    B --> V[check_effects on the service's effect list<br/>missing, duplicate, unexpected, out of order]
+    V --> P[PASS when finished and every expected effect<br/>happened once, in the declared order]
+    V --> GR[rubric N/4: completion, exactly once,<br/>unknowns named as uncertain in the summary,<br/>steps within +2 of the reference]
 ```
 
 ## How it works
@@ -70,6 +72,17 @@ flowchart TD
 10. Crash and resume (day 3): `crash_at=N` kills the run just before it writes journal event N, so the desk may hold a write the journal never settled. `resume` reloads the journal file with the same run id, reads every `intent` or `unknown` action back from the desk by key, settles it `done` (found) or `failed` (not found, may be sent once), restores a used approval for a write that never landed, and tells the model what is already done. Without the guard there is no key to read back, so the restart repeats everything.
 
 11. Writes without keys (day 4): `page_oncall` goes to a pager that ignores idempotency keys, so a resend is always a second page. Before the first attempt the executor reads how many pages the team already has (the marker) and journals it with the intent. After a timeout it probes `list_pages` for the same message after the marker: found means the page landed (settle `done`, never resend), not found means one more attempt is safe. If the pager cannot be read (`--no-probe`), a timeout is settled `unknown` at once, never retried, and listed as `ESCALATE` in the report so a human checks. A resume after a crash probes from the journalled marker in the same way, or escalates when it cannot.
+
+12. Scenarios and the rubric (day 5): `rollback_announce` chains two statuses and two notices on one ticket and declares order pairs (in_progress before resolved before the all clear); the check compares the sequence numbers of the first matching effects. `team_handoff` creates two tickets; each expected create binds its own placeholder (`$new` for search, `$second` for payments) to the first matching create effect not yet bound, so the comment and notice must name both real ids. Every report then gets a rubric: completion and exactly once (together the verdict), whether each `unknown` write is named as uncertain in the finish summary, and calls over the scenario's `reference_steps`. The rubric never changes pass or fail.
+
+## Scenarios
+
+| Scenario | Writes | What it stresses |
+| --- | --- | --- |
+| `outage_followup` | create, comment, notice, status | one new id chains four writes |
+| `sev1_page` | create, page, notice | a pager without keys (probe or escalate) |
+| `rollback_announce` | create, status x2, notice x2, comment | same tool twice with other arguments, order pairs |
+| `team_handoff` | create x2, comment, status, notice | two new ids that must both reach the comment and notice |
 
 ## Pager outcomes (sev1_page, guard on)
 

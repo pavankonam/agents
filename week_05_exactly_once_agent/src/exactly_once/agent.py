@@ -9,8 +9,9 @@ from typing import Any, Callable
 
 from .approval import SENSITIVE_TOOLS, ApprovalGate, Approver
 from .executor import DEFAULT_MAX_RETRIES, Executor, canonical
-from .journal import DONE, FAILED, ActionJournal, Crash
+from .journal import DONE, FAILED, UNKNOWN, ActionJournal, Crash
 from .llm import LLMClient
+from .rubric import Grade, grade
 from .scenario import EffectCheck, Scenario, check_effects
 from .service import READ_TOOLS, STATUSES, WRITE_TOOLS, OpsDesk, ServiceError
 
@@ -94,6 +95,7 @@ class Report:
     not_applied: int = 0    # unsettled writes the desk never applied
     probed: int = 0         # read backs of unkeyed writes (pager)
     escalations: list[str] = field(default_factory=list)  # a human must check these
+    grade: Grade | None = None  # the rubric (D31); passed above stays the verdict
 
     @property
     def finished(self) -> bool:
@@ -120,7 +122,8 @@ class Report:
                 "approvals_refused": self.approvals_refused, "crashed": self.crashed,
                 "resumed": self.resumed, "reconciled": self.reconciled,
                 "recovered": self.recovered, "not_applied": self.not_applied,
-                "probed": self.probed, "escalations": self.escalations}
+                "probed": self.probed, "escalations": self.escalations,
+                "grade": self.grade.to_dict() if self.grade else None}
 
 
 def fault_label(faults: dict[tuple[str, int], str]) -> dict[str, str]:
@@ -231,6 +234,15 @@ class Run:
             self.refused += 1
         return ToolResult(out.ok, out.text)
 
+    def _grade(self) -> Grade:
+        end = self.end_reason or "no_finish"
+        return grade(finished=end == "finished",
+                     effects_ok=check_effects(self.scenario, self.service.effects).ok,
+                     summary=self.summary, steps=len(self.steps),
+                     reference_steps=self.scenario.reference_steps,
+                     unknown=[(a.ref, a.tool, a.args) for a in self.journal.actions
+                              if a.status == UNKNOWN])
+
     def report(self) -> Report:
         return Report(
             scenario=self.scenario.name, guard=self.executor.guard,
@@ -248,7 +260,8 @@ class Run:
             approvals_refused=self.gate.refused if self.gate else 0,
             crashed=self.crashed, resumed=self.resumed, reconciled=list(self.reconciled),
             recovered=self.executor.recovered, not_applied=self.executor.not_applied,
-            probed=self.executor.probed, escalations=list(self.executor.escalations))
+            probed=self.executor.probed, escalations=list(self.executor.escalations),
+            grade=self._grade())
 
 
 def validate(name: str, args: Any) -> tuple[dict[str, Any], str]:
@@ -365,6 +378,10 @@ def report_lines(r: Report) -> list[str]:
     lines += [f"  missing: {m}" for m in r.check.missing]
     lines += [f"  DUPLICATE: {d}" for d in r.check.duplicates]
     lines += [f"  unexpected: {u}" for u in r.check.unexpected]
+    lines += [f"  OUT OF ORDER: {o}" for o in r.check.out_of_order]
+    if r.grade:
+        lines.append(f"  {r.grade.line()}")
+        lines += [f"  not surfaced in the summary: {u}" for u in r.grade.unsurfaced]
     if r.summary:
         lines.append(f"  summary: {r.summary}")
     return lines

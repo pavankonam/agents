@@ -17,7 +17,13 @@ file on the same desk (D20 to D23); the resumed run is the one judged. The
 guard (idempotency keys and the journal) is on. A sixth plan runs sev1_page,
 where the page goes to a pager without idempotency keys and its first reply
 is lost after it landed: the executor must read the pager back and not page
-twice (D25 to D27).
+twice (D25 to D27). Day 5 adds two plans on the new scenarios:
+rollback_announce with the resolved status reply lost after commit (the
+status chain must still land once each and in order) and team_handoff with
+the second ticket's create reply lost after commit (both new ids must reach
+the comment and the notice, D29, D30). Every report carries the rubric line
+(completion, exactly once, unknowns surfaced, steps over the reference, D31);
+only the verdict decides pass or fail.
 
 --fake runs the scripted reference on the same six plans (all must
 pass with every effect once) and then every control in scripted.CONTROLS,
@@ -56,8 +62,13 @@ FAULT_PLANS = {
 APPROVED_PLANS = {"approved_notice_lost_after_commit": "auto"}
 CRASH_PLANS = {"crash_before_event_9": 9}  # in the reference: notice applied, not journalled
 PAGE_PLANS = {"page_lost_after_commit": {("page_oncall", 1): TIMEOUT_AFTER}}
-PLANS = list(FAULT_PLANS) + list(CRASH_PLANS) + list(PAGE_PLANS)
+SCENARIO_PLANS = {  # day 5: plan -> (scenario, faults)
+    "rollback_resolved_lost": ("rollback_announce", {("set_status", 2): TIMEOUT_AFTER}),
+    "handoff_second_create_lost": ("team_handoff", {("create_ticket", 2): TIMEOUT_AFTER}),
+}
+PLANS = list(FAULT_PLANS) + list(CRASH_PLANS) + list(PAGE_PLANS) + list(SCENARIO_PLANS)
 PLAN_SCENARIO = {plan: "sev1_page" for plan in PAGE_PLANS}
+PLAN_SCENARIO.update({plan: sc for plan, (sc, _) in SCENARIO_PLANS.items()})
 
 
 def run_controls(out) -> int:
@@ -72,7 +83,8 @@ def run_controls(out) -> int:
               f"end={got.end} deduped={got.deduped} retries={got.retries} "
               f"replayed={got.replayed} unknown={got.unknown} duplicates={got.duplicates} "
               f"asked={got.asked} denied={got.denied} recovered={got.recovered} "
-              f"probed={got.probed} escalated={got.escalated}"
+              f"probed={got.probed} escalated={got.escalated} "
+              f"out_of_order={got.out_of_order} surfaced={got.surfaced}"
               + ("" if ok else f" (expected {expect})"), file=out)
     return failures
 
@@ -103,7 +115,9 @@ def main(argv: list[str] | None = None, out=None) -> int:
         else:
             approver = (make_approver(APPROVED_PLANS[plan]) if plan in APPROVED_PLANS
                         else None)
-            faults = PAGE_PLANS[plan] if plan in PAGE_PLANS else FAULT_PLANS[plan]
+            faults = (PAGE_PLANS[plan] if plan in PAGE_PLANS
+                      else SCENARIO_PLANS[plan][1] if plan in SCENARIO_PLANS
+                      else FAULT_PLANS[plan])
             r = run_task(make_client(), scenario, faults=faults, approver=approver)
         print(f"[{plan}]", file=out)
         print("\n".join(report_lines(r)), file=out)

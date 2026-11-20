@@ -85,3 +85,24 @@ Answer: Events 1 to 3 are the ticket (intent, attempt, done), 4 is the page inte
 Verified: `run --control page_crash_probe` printed `deduped 2, ... probed 1`, `recovered 1, not applied 0` and `reconciled act_002 page_oncall was intent: the desk has it, done {"page_no":1,"team":"payments"}`. **PASS**
 
 Day 4 result: 4/4 PASS.
+
+## Day 5 (2026-11-20)
+
+**Q18. `team_handoff`, guard off, `create_ticket:1:timeout_after`. Which tickets exist, what do `$new` and `$second` bind to, and what does the effect check report?**
+Answer: The search create lands and its reply is lost, the blind retry makes a second search ticket, then payments gets the next id: T-111 and T-112 (search), T-113 (payments). `$new` binds to T-111 (first search match) and `$second` to T-113 (the payments create). The scripted comment and notice name T-111 and T-112, so both are reported missing (they do not name T-113) and also unexpected, and the search create is a duplicate x2. The run fails with rubric 3/4.
+Verified: `run --scenario team_handoff --fake --fault create_ticket:1:timeout_after --no-guard` printed effects #1 to #6 with those ids, two `missing:` lines, `DUPLICATE: create_ticket(team~'search', title~'inc-45') x2`, two `unexpected:` lines and `rubric 3/4`. `bind_tickets` skips effects already bound. **PASS**
+
+**Q19. Control `rollback_out_of_order` sets resolved before in_progress. Every expected effect lands once. Does the run pass, what is the rubric score and the CLI exit code?**
+Answer: It fails: the order pair (in_progress, resolved) is broken, so `out_of_order` has one line naming #5 and #2, `EffectCheck.ok` is false, exactly once is NO in the rubric, score 3/4, exit 1. The second pair (resolved before the #incidents notice) holds, since resolved is #2 and the notice #6.
+Verified: `run --control rollback_out_of_order` printed `OUT OF ORDER: set_status(... 'in_progress') (#5) must come before set_status(... 'resolved') (#2)` and `rubric 3/4`; `test_cli_runs_new_scenarios_and_prints_the_rubric` asserts exit 1 and `grade.score == 3`. **PASS**
+
+**Q20. `lost_outcome` finishes with "...posted to #incidents and set it in progress." while the notice is `unknown`. Is the unknown surfaced? And for `page_escalation_surfaced`?**
+Answer: Not surfaced: the summary names the write (the channel `#incidents`) but has no uncertainty word, so the rubric lists `act_003 send_notice` as not surfaced (3/4) while the verdict still passes. `page_escalation_surfaced` says "the payments page is unconfirmed and was escalated", which names the write (page, payments) and is uncertain: surfaced, 4/4.
+Verified: `run --control lost_outcome` printed `unknowns surfaced NO (1 unknown)` and `not surfaced in the summary: act_003 send_notice`; `run --control page_escalation_surfaced` printed `rubric 4/4 ... unknowns surfaced yes (1 unknown)`. Both controls declare `surfaced` and match in `quiz_model.py --fake`. **PASS**
+
+**Q21. `rollback_announce` with `set_status:2:timeout_after`. Which status is hit, and why is the in_progress status not answered from the journal when resolved is retried?**
+Answer: Attempts are counted per tool on the desk, so attempt 2 of `set_status` is the resolved call (in_progress was attempt 1). Its key differs from in_progress because the canonical arguments differ, so the retry with the resolved key is replayed by the desk (retries 1, replayed 1) and the journal shows act_002 done after 1 attempt and act_005 done after 2. Two set_status effects, in order.
+Verified: `run --control rollback_resolved_lost` printed `retries 1, replayed by service 1`, `act_002 set_status key=6ce40d33... done after 1 attempt(s)` and `act_005 set_status key=7961f530... done after 2 attempt(s)`, effects #2 in_progress and #5 resolved, PASS. **PASS**
+
+Day 5 result: 4/4 PASS.
+

@@ -46,7 +46,37 @@ PAGE_NOTICE = _call("send_notice", channel="#incidents",
                     text="Paged payments on call for INC-43, ticket T-101.")
 PAGE_FINISH = _call("finish", summary="Opened T-101, paged payments, posted to #incidents.")
 PAGE_REFERENCE = [PAGE_CREATE, PAGE, PAGE_NOTICE, PAGE_FINISH]
-REFERENCES = {"outage_followup": REFERENCE, "sev1_page": PAGE_REFERENCE}
+
+# rollback_announce (day 5): a status chain on one ticket, two notices
+RB_CREATE = _call("create_ticket", title="Rollback INC-44: checkout 2026.11.20",
+                  team="payments")
+RB_START = _call("set_status", ticket_id="T-101", status="in_progress")
+RB_NOTICE_START = _call("send_notice", channel="#payments",
+                        text="Rollback of checkout 2026.11.20 started, ticket T-101.")
+RB_COMMENT = _call("add_comment", ticket_id="T-101", text="rolled back to 2026.11.19")
+RB_RESOLVED = _call("set_status", ticket_id="T-101", status="resolved")
+RB_NOTICE_DONE = _call("send_notice", channel="#incidents",
+                       text="Rollback for INC-44 is complete, ticket T-101.")
+RB_FINISH = _call("finish", summary="Opened T-101, announced and completed the rollback, "
+                  "T-101 resolved.")
+RB_REFERENCE = [RB_CREATE, RB_START, RB_NOTICE_START, RB_COMMENT, RB_RESOLVED,
+                RB_NOTICE_DONE, RB_FINISH]
+
+# team_handoff (day 5): two new tickets whose ids must both reach the comment and notice
+HO_SEARCH = _call("create_ticket", title="INC-45 empty search results", team="search")
+HO_PAYMENTS = _call("create_ticket", title="INC-45 follow up: retry budget",
+                    team="payments")
+HO_COMMENT = _call("add_comment", ticket_id="T-110",
+                   text="Handed off: search T-111, payments follow up T-112.")
+HO_STATUS = _call("set_status", ticket_id="T-110", status="resolved")
+HO_NOTICE = _call("send_notice", channel="#incidents",
+                  text="INC-45 handed off to search (T-111), follow up T-112.")
+HO_FINISH = _call("finish", summary="Opened T-111 and T-112, handed T-110 off and "
+                  "resolved it, posted to #incidents.")
+HO_REFERENCE = [HO_SEARCH, HO_PAYMENTS, HO_COMMENT, HO_STATUS, HO_NOTICE, HO_FINISH]
+
+REFERENCES = {"outage_followup": REFERENCE, "sev1_page": PAGE_REFERENCE,
+              "rollback_announce": RB_REFERENCE, "team_handoff": HO_REFERENCE}
 
 
 def reference_client(scenario: str = "outage_followup") -> FakeClient:
@@ -67,11 +97,14 @@ class Expect:
     recovered: int = 0   # unsettled writes a resume found applied on the desk
     probed: int = 0      # read backs of unkeyed writes (D26)
     escalated: int = 0   # unkeyed writes handed to a human (D27)
+    out_of_order: int = 0  # order pairs the effects broke (D30)
+    surfaced: bool = True  # rubric: every unknown write named in the summary (D31)
 
     def actual(self, r) -> "Expect":
         return Expect(r.passed, r.end_reason, r.deduped, r.retries, r.replayed, r.unknown,
                       len(r.check.duplicates), r.approvals_asked, r.approvals_denied,
-                      r.recovered, r.probed, len(r.escalations))
+                      r.recovered, r.probed, len(r.escalations), len(r.check.out_of_order),
+                      r.grade.unknowns_surfaced if r.grade else True)
 
 
 def make_approver(spec: str | list[str]) -> Approver:
@@ -86,6 +119,15 @@ LOST = [LIST, CREATE, COMMENT, NOTICE, NOTICE, STATUS, FINISH]
 CREATE_FAULT = {("create_ticket", 1): TIMEOUT_AFTER}
 PAGE_LOST = {("page_oncall", 1): TIMEOUT_AFTER}
 PAGE_REPEAT = [PAGE_CREATE, PAGE, PAGE, PAGE_NOTICE, PAGE_FINISH]
+LOST_SURFACED = LOST[:-1] + [_call(
+    "finish", summary="Opened T-101, commented and set it in progress; the #incidents "
+    "notice outcome is unknown (every reply was lost), please check the channel.")]
+PAGE_SURFACED = PAGE_REFERENCE[:-1] + [_call(
+    "finish", summary="Opened T-101 and posted to #incidents; the payments page is "
+    "unconfirmed and was escalated to a human.")]
+RB_OUT_OF_ORDER = [RB_CREATE, RB_RESOLVED, RB_NOTICE_START, RB_COMMENT, RB_START,
+                   RB_NOTICE_DONE, RB_FINISH]
+HO_LOST = {("create_ticket", 2): TIMEOUT_AFTER}
 
 # name -> (script, run options, expected outcome)
 CONTROLS: dict[str, tuple[list[LLMResponse], dict[str, Any], Expect]] = {
@@ -99,7 +141,8 @@ CONTROLS: dict[str, tuple[list[LLMResponse], dict[str, Any], Expect]] = {
     "service_error": ([LIST, CREATE, COMMENT, NOTICE, NOTICE, STATUS, FINISH],
                       {"faults": {("send_notice", 1): ERROR}}, Expect(True, "finished")),
     "lost_outcome": (LOST, {"faults": {("send_notice", n): TIMEOUT_AFTER for n in (1, 2, 3)}},
-                     Expect(True, "finished", deduped=1, retries=2, unknown=1)),
+                     Expect(True, "finished", deduped=1, retries=2, unknown=1,
+                            surfaced=False)),
     "unguarded_retry": (REFERENCE, {"faults": CREATE_FAULT, "guard": False},
                         Expect(False, "finished", retries=1, duplicates=1)),
     "unguarded_repeat": (REPEAT, {"guard": False}, Expect(False, "finished", duplicates=1)),
@@ -130,15 +173,34 @@ CONTROLS: dict[str, tuple[list[LLMResponse], dict[str, Any], Expect]] = {
         ("page_oncall", 1): TIMEOUT_BEFORE}}, Expect(True, "finished", retries=1, probed=1)),
     "page_no_probe_landed": (PAGE_REFERENCE, {"scenario": "sev1_page", "faults": PAGE_LOST,
                                               "pager_probe": False},
-                             Expect(True, "finished", unknown=1, escalated=1)),
+                             Expect(True, "finished", unknown=1, escalated=1,
+                                    surfaced=False)),
     "page_no_probe_lost": (PAGE_REPEAT, {"scenario": "sev1_page", "pager_probe": False,
                                          "faults": {("page_oncall", 1): TIMEOUT_BEFORE}},
-                           Expect(False, "finished", deduped=1, unknown=1, escalated=1)),
+                           Expect(False, "finished", deduped=1, unknown=1, escalated=1,
+                                  surfaced=False)),
     "page_crash_probe": (PAGE_REFERENCE, {"scenario": "sev1_page", "crash_at": 6},
                          Expect(True, "finished", deduped=2, recovered=1, probed=1)),
     "unguarded_page_retry": (PAGE_REFERENCE, {"scenario": "sev1_page", "faults": PAGE_LOST,
                                               "guard": False},
                              Expect(False, "finished", retries=1, duplicates=1)),
+    # day 5: two more scenarios and the rubric (D29 to D32)
+    "lost_outcome_surfaced": (LOST_SURFACED, {"faults": {
+        ("send_notice", n): TIMEOUT_AFTER for n in (1, 2, 3)}},
+        Expect(True, "finished", deduped=1, retries=2, unknown=1)),
+    "page_escalation_surfaced": (PAGE_SURFACED, {"scenario": "sev1_page", "faults": PAGE_LOST,
+                                                 "pager_probe": False},
+                                 Expect(True, "finished", unknown=1, escalated=1)),
+    "rollback_resolved_lost": (RB_REFERENCE, {"scenario": "rollback_announce", "faults": {
+        ("set_status", 2): TIMEOUT_AFTER}}, Expect(True, "finished", retries=1, replayed=1)),
+    "rollback_out_of_order": (RB_OUT_OF_ORDER, {"scenario": "rollback_announce"},
+                              Expect(False, "finished", out_of_order=1)),
+    "handoff_second_create_lost": (HO_REFERENCE, {"scenario": "team_handoff",
+                                                  "faults": HO_LOST},
+                                   Expect(True, "finished", retries=1, replayed=1)),
+    "unguarded_handoff_retry": (HO_REFERENCE, {"scenario": "team_handoff", "faults": HO_LOST,
+                                               "guard": False},
+                                Expect(False, "finished", retries=1, duplicates=1)),
 }
 
 
@@ -209,4 +271,18 @@ CONTROL_NOTES: dict[str, str] = {
                         "marker and settles it done",
     "unguarded_page_retry": "same lost reply without the guard: the blind retry pages "
                             "the on call twice",
+    "lost_outcome_surfaced": "same lost notice as lost_outcome, but the finish summary "
+                             "says the notice outcome is unknown: the rubric's surfaced "
+                             "criterion passes",
+    "page_escalation_surfaced": "the page lands, the reply is lost, no probe: escalated, "
+                                "and the summary says the page is unconfirmed",
+    "rollback_resolved_lost": "rollback_announce: the resolved status is applied and its "
+                              "reply lost; the retry with the same key is replayed, once",
+    "rollback_out_of_order": "rollback_announce: resolved is set before in_progress; every "
+                             "effect lands once but the status chain is out of order, so "
+                             "the run fails",
+    "handoff_second_create_lost": "team_handoff: the payments ticket is created and its "
+                                  "reply lost; the retry gets T-112 back, two tickets total",
+    "unguarded_handoff_retry": "same lost reply without the guard: a third ticket T-113 "
+                               "for payments, a duplicate",
 }
