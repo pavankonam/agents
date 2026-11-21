@@ -55,6 +55,15 @@ flowchart TD
     B --> V[check_effects on the service's effect list<br/>missing, duplicate, unexpected, out of order]
     V --> P[PASS when finished and every expected effect<br/>happened once, in the declared order]
     V --> GR[rubric N/4: completion, exactly once,<br/>unknowns named as uncertain in the summary,<br/>steps within +2 of the reference]
+    EV[eval: scenario x seed 0..N-1] --> FS[fault_schedule scenario, seed<br/>seed 0 clean, else each attempt faulted<br/>with probability rate]
+    FS --> GON[run_task guard on, fresh desk]
+    FS --> GOFF[run_task guard off, fresh desk]
+    GON --> V
+    GOFF --> V
+    P --> SUM[Summary rows per scenario and guard + ALL:<br/>pass rate, dup and missing runs and effects,<br/>unknown, escalated, mean rubric]
+    SUM --> INV{guard on produced<br/>a duplicate?}
+    INV -->|no, pass rate >= floor| X0[exit 0]
+    INV -->|yes, or below floor| X1[exit 1]
 ```
 
 ## How it works
@@ -74,6 +83,8 @@ flowchart TD
 11. Writes without keys (day 4): `page_oncall` goes to a pager that ignores idempotency keys, so a resend is always a second page. Before the first attempt the executor reads how many pages the team already has (the marker) and journals it with the intent. After a timeout it probes `list_pages` for the same message after the marker: found means the page landed (settle `done`, never resend), not found means one more attempt is safe. If the pager cannot be read (`--no-probe`), a timeout is settled `unknown` at once, never retried, and listed as `ESCALATE` in the report so a human checks. A resume after a crash probes from the journalled marker in the same way, or escalates when it cannot.
 
 12. Scenarios and the rubric (day 5): `rollback_announce` chains two statuses and two notices on one ticket and declares order pairs (in_progress before resolved before the all clear); the check compares the sequence numbers of the first matching effects. `team_handoff` creates two tickets; each expected create binds its own placeholder (`$new` for search, `$second` for payments) to the first matching create effect not yet bound, so the comment and notice must name both real ids. Every report then gets a rubric: completion and exactly once (together the verdict), whether each `unknown` write is named as uncertain in the finish summary, and calls over the scenario's `reference_steps`. The rubric never changes pass or fail.
+
+13. Eval (day 6): `eval` runs each scenario on seeds 0 to N-1. `fault_schedule` turns `scenario|seed` into a fault plan: seed 0 is clean, and otherwise every attempt number a write tool can reach in the reference (its calls times 1 + max retries) is faulted with probability `rate`, kind drawn from `kinds`. Each plan runs twice on a fresh desk, guard on and off, and the reports fold into rows per scenario and guard plus ALL rows. The exit code holds the invariant of the week: any duplicated effect with the guard on is exit 1.
 
 ## Scenarios
 

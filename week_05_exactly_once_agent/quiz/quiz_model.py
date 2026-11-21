@@ -25,6 +25,12 @@ the comment and the notice, D29, D30). Every report carries the rubric line
 (completion, exactly once, unknowns surfaced, steps over the reference, D31);
 only the verdict decides pass or fail.
 
+Day 6 adds one eval check (D36): every scenario on seeded fault schedules
+(seed 0 clean), guard on and off. It passes when the guard produced no
+duplicated effect on any seed. In --fake mode it runs 10 seeds and the
+naive baseline must also show at least one duplicate (the faults are real);
+live mode runs 3 seeds of outage_followup with the model, guard on and off.
+
 --fake runs the scripted reference on the same six plans (all must
 pass with every effect once) and then every control in scripted.CONTROLS,
 which must end exactly as its Expect says: passed, end reason, deduped,
@@ -52,6 +58,7 @@ from exactly_once.llm import DEFAULT_MODEL, OllamaClient, check_ollama  # noqa: 
 from exactly_once.scenario import SCENARIOS  # noqa: E402
 from exactly_once.scripted import CONTROLS, make_approver, reference_client, run_control  # noqa: E402
 from exactly_once.service import TIMEOUT_AFTER, TIMEOUT_BEFORE  # noqa: E402
+from exactly_once.evaluation import evaluate  # noqa: E402
 
 FAULT_PLANS = {
     "no_faults": {},
@@ -87,6 +94,20 @@ def run_controls(out) -> int:
               f"out_of_order={got.out_of_order} surfaced={got.surfaced}"
               + ("" if ok else f" (expected {expect})"), file=out)
     return failures
+
+
+def run_eval_check(fake: bool, model: str, out) -> int:
+    """One check: no duplicate with the guard on (and, faked, some without)."""
+    if fake:
+        s = evaluate(reference_client, "fake", seeds=10)
+    else:
+        s = evaluate(lambda name: OllamaClient(model), model,
+                     scenarios=["outage_followup"], seeds=3)
+    print("[eval]", file=out)
+    print("\n".join(s.lines()), file=out)
+    ok = s.total(True).duplicates == 0 and (not fake or s.total(False).duplicates > 0)
+    print(f"eval check: {'OK' if ok else 'FAIL'}", file=out)
+    return 0 if ok else 1
 
 
 def main(argv: list[str] | None = None, out=None) -> int:
@@ -128,7 +149,8 @@ def main(argv: list[str] | None = None, out=None) -> int:
                 fh.write(report_json(r, "fake" if args.fake else args.model) + "\n")
     if args.fake:
         failures += run_controls(out)
-    total = len(PLANS) + (len(CONTROLS) if args.fake else 0)
+    failures += run_eval_check(args.fake, args.model, out)
+    total = len(PLANS) + 1 + (len(CONTROLS) if args.fake else 0)
     print(f"quiz_model: {total - failures}/{total} checks passed", file=out)
     return 0 if failures == 0 else 1
 

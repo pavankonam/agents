@@ -1,8 +1,9 @@
-"""Command line: list, check, run, controls, crash and resume (D14, D23)."""
+"""Command line: list, check, run, controls, crash and resume, eval (D14, D23, D36)."""
 
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
@@ -12,6 +13,7 @@ from .scenario import SCENARIOS
 from .approval import APPROVERS
 from .scripted import CONTROL_NOTES, CONTROLS, make_approver, reference_client, run_control
 from .service import FAULT_KINDS, WRITE_TOOLS, OpsDesk
+from .evaluation import DEFAULT_RATE, DEFAULT_SEEDS, evaluate, summary_json
 
 
 def parse_fault(spec: str) -> tuple[tuple[str, int], str]:
@@ -57,7 +59,65 @@ def build_parser() -> argparse.ArgumentParser:
                    help="ops desk state file: loaded if it exists, saved after the run")
     r.add_argument("--json", action="store_true")
     r.add_argument("--record", type=Path, help="append the JSON report to this file")
+    e = sub.add_parser("eval", help="seeded fault schedules, guard on vs off")
+    e.add_argument("--scenario", action="append", choices=sorted(SCENARIOS),
+                   help="repeatable; default: every scenario")
+    e.add_argument("--seeds", type=int, default=DEFAULT_SEEDS,
+                   help="seeds 0..N-1 per scenario; seed 0 has no faults")
+    e.add_argument("--rate", type=float, default=DEFAULT_RATE,
+                   help="chance that one attempt number of one write tool is faulted")
+    e.add_argument("--kind", action="append", choices=FAULT_KINDS,
+                   help="repeatable; default: every fault kind")
+    e.add_argument("--model", default=DEFAULT_MODEL)
+    e.add_argument("--fake", action="store_true", help="scripted references, no Ollama")
+    e.add_argument("--no-probe", action="store_true", help="pager without a history API")
+    e.add_argument("--min-pass-rate", type=float, default=0.0,
+                   help="exit 1 when the guarded pass rate is below this")
+    fmt = e.add_mutually_exclusive_group()
+    fmt.add_argument("--json", action="store_true")
+    fmt.add_argument("--markdown", action="store_true")
+    e.add_argument("--record", type=Path, help="append one JSON report per run")
     return p
+
+
+def cmd_eval(args, out) -> int:
+    if args.seeds < 1 or not 0.0 <= args.rate <= 1.0 or not 0.0 <= args.min_pass_rate <= 1.0:
+        print("--seeds must be >= 1; --rate and --min-pass-rate must be in 0..1", file=out)
+        return 2
+    if args.fake:
+        model = "fake"
+
+        def make_client(name):
+            return reference_client(name)
+    else:
+        ok, msg = check_ollama(args.model)
+        if not ok:
+            print(msg, file=out)
+            return 4
+        model = args.model
+
+        def make_client(name):
+            return OllamaClient(args.model)
+    fh = None
+    if args.record:
+        args.record.parent.mkdir(parents=True, exist_ok=True)
+        fh = args.record.open("a", encoding="utf-8")
+    try:
+        summary = evaluate(make_client, model, scenarios=args.scenario, seeds=args.seeds,
+                           rate=args.rate, kinds=args.kind or FAULT_KINDS,
+                           pager_probe=not args.no_probe,
+                           record=(lambda d: fh.write(json.dumps(d, sort_keys=True) + "\n"))
+                           if fh else None)
+    finally:
+        if fh:
+            fh.close()
+    if args.json:
+        print(summary_json(summary), file=out)
+    elif args.markdown:
+        print(summary.markdown(), file=out)
+    else:
+        print("\n".join(summary.lines()), file=out)
+    return 0 if summary.ok(args.min_pass_rate) else 1
 
 
 def main(argv: list[str] | None = None, out=None) -> int:
@@ -73,6 +133,8 @@ def main(argv: list[str] | None = None, out=None) -> int:
         ok, msg = check_ollama(args.model)
         print(msg, file=out)
         return 0 if ok else 4
+    if args.cmd == "eval":
+        return cmd_eval(args, out)
     scenario = SCENARIOS[args.scenario]
     if args.crash_at is not None and (args.crash_at < 1 or not args.journal or not args.desk):
         print("--crash-at needs N >= 1, --journal and --desk", file=out)

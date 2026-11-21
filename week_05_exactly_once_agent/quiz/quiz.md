@@ -106,3 +106,23 @@ Verified: `run --control rollback_resolved_lost` printed `retries 1, replayed by
 
 Day 5 result: 4/4 PASS.
 
+
+## Day 6 (2026-11-21)
+
+**Q22. What fault plan does seed 0 get, and will seed 1 of outage_followup give the same plan in another Python process?**
+Answer: Seed 0 always gets no faults. Seed 1 is drawn from `random.Random("outage_followup|1")`; string seeds are hashed deterministically (not with the per process salted `hash`), so every process gets the same plan.
+Verified: two separate `python3 -c` processes printed the same plan for `fault_schedule('outage_followup', 1)`: create_ticket:1 timeout_after, create_ticket:3 error, add_comment:3 timeout_before, send_notice:3 timeout_before. `test_seed_zero_is_clean_and_seeds_are_stable`. **PASS**
+
+**Q23. Which attempt numbers of `set_status` can a rollback_announce schedule fault, and why?**
+Answer: 1 to 6. The reference calls `set_status` twice, and each write can take 1 + 2 retries attempts, so the desk can see up to six `set_status` attempts in one run.
+Verified: `fault_schedule('rollback_announce', 1, rate=1.0)` lists `set_status` attempts 1 to 6 exactly; `test_schedule_covers_every_reachable_attempt_at_rate_one` checks the per tool counts and the total of 18. **PASS**
+
+**Q24. In the fake eval (10 seeds, all kinds) the guard passes only 28/40. Is the guard broken, and what do timeouts only and 503s only show?**
+Answer: No: it has 0 duplicated effects; its failures are missing writes. A 503 means nothing was applied, the write is `failed`, and the scripted reference does not ask again, so 503s only gives the same 18/40 in both arms. Timeouts only: the guard passes 39/40 and the baseline 21/40 with 29 duplicated effects; the one guarded failure lost all three attempts before commit, so the write is unknown and not resent.
+Verified: `eval --fake` ALL rows: on 28/40 dup 0, off 20/40 dup effects 10; `--kind error`: 18/40 both, dup 0; `--kind timeout_before --kind timeout_after`: on 39/40 (missing runs 1, unknown 2), off 21/40 (dup effects 29). **PASS**
+
+**Q25. What exit code does `eval --fake --seeds 12 --min-pass-rate 0.99` return, and when would `eval` return 1 with no floor at all?**
+Answer: 1, because the guarded pass rate is below 0.99 although the invariant holds. With no floor it returns 1 only if a guarded run produced a duplicated effect (`Summary.ok` is false). `--seeds 1 --min-pass-rate 1.0` returns 0 since seed 0 is clean.
+Verified: `test_cli_eval_exit_codes` asserts 1 for the first command, 0 for seeds 1 with floor 1.0 and 2 for `--seeds 0` or `--rate 1.5`; `Summary.ok` checks `duplicates == 0 and pass_rate >= min_pass_rate`. **PASS**
+
+Day 6 result: 4/4 PASS.

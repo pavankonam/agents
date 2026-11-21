@@ -31,6 +31,7 @@ PYTHONPATH=src python3 -m exactly_once run --resume /tmp/j.jsonl --desk /tmp/des
 PYTHONPATH=src python3 -m exactly_once run --scenario sev1_page --fault page_oncall:1:timeout_after --no-probe   # escalates
 PYTHONPATH=src python3 -m exactly_once run --scenario rollback_announce --fault set_status:2:timeout_after   # status chain
 PYTHONPATH=src python3 -m exactly_once run --scenario team_handoff --fault create_ticket:2:timeout_after       # two tickets
+PYTHONPATH=src python3 -m exactly_once eval --seeds 5 --markdown --record results/eval_qwen3_4b.jsonl   # seeded faults, guard on vs off
 ```
 
 Without Ollama:
@@ -45,13 +46,19 @@ PYTHONPATH=src python3 -m exactly_once run --control page_lost_after_commit   # 
 PYTHONPATH=src python3 -m exactly_once run --control unguarded_page_retry     # the on call is paged twice
 PYTHONPATH=src python3 -m exactly_once run --control rollback_out_of_order    # every effect once, wrong order: FAIL
 PYTHONPATH=src python3 -m exactly_once run --control lost_outcome_surfaced    # rubric 4/4: the summary admits the unknown
-python3 -m pytest -q                                         # 158 tests, fake LLM
-python3 quiz/quiz_model.py --fake                            # 35 checks
+PYTHONPATH=src python3 -m exactly_once eval --fake --seeds 10   # every scenario, 10 seeded fault plans, guard on vs off
+PYTHONPATH=src python3 -m exactly_once eval --fake --kind timeout_after --kind timeout_before --markdown
+python3 -m pytest -q                                         # 170 tests, fake LLM
+python3 quiz/quiz_model.py --fake                            # 36 checks
 python3 quiz/quiz_model.py --record results/qwen3_4b.jsonl   # live quiz with the model
 ```
 
 Fault spec: `tool:attempt:kind` with kind `timeout_before` (lost before it is applied), `timeout_after` (applied, reply lost) or `error` (503). Attempts count every call the service receives for that tool, retries included. Exit codes: 0 pass, 1 fail, 2 bad crash or resume flags, 3 crashed, 4 Ollama not ready.
 
+`eval` runs every scenario (or `--scenario`, repeatable) on seeds 0 to N-1. Seed 0 has no faults; every other seed draws a fault plan from a generator seeded by the scenario name and the seed, so the same seed means the same faults anywhere. Each plan runs with the guard and with the naive baseline. It prints one row per scenario and guard plus ALL rows (pass rate, runs with a duplicate or a missing write, duplicated and missing effects, unknowns, escalations, mean rubric) as lines, `--json` or `--markdown`, and checks the invariant: no duplicated effect with the guard on. Options: `--rate` (default 0.25 per attempt), `--kind` (repeatable), `--no-probe`, `--min-pass-rate`, `--record` (one JSON report per run with its seed). Exit codes: 0 invariant holds and the guarded pass rate meets the floor, 1 not, 2 bad flags, 4 Ollama not ready.
+
+Fake eval, 10 seeds, default rate and kinds: guard on 28/40 (70%) with 0 duplicated effects; guard off 20/40 (50%) with 9 runs and 10 effects duplicated. With timeouts only the guard passes 39/40 and the baseline 21/40 (29 duplicated effects); with 503s only both pass 18/40, because a refused write is a missing write, not a duplicate (D35).
+
 ## Status
 
-Day 5 of 7: service, journal, guarded executor, approvals bound to one exact action, crash and resume with reconcile by key, a pager without keys (probe or escalate), four scenarios (outage_followup, sev1_page, rollback_announce, team_handoff) with order checks, a grading rubric, 27 controls, CLI, quiz. Next: eval over seeded fault schedules, guard on vs off (day 6).
+Day 6 of 7: service, journal, guarded executor, approvals bound to one exact action, crash and resume with reconcile by key, a pager without keys (probe or escalate), four scenarios with order checks, a grading rubric, 27 controls, eval over seeded fault schedules (guard on vs off, lines, JSON or Markdown), CLI, quiz. Next: close out with results/run_baseline.sh for qwen3:4b, results table and retro (day 7).

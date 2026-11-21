@@ -194,3 +194,27 @@ Each entry: what was decided, why, and what else was considered. New entries are
 **Why:** Pairs of controls that differ only in the summary show that the rubric reads the summary and nothing else; the unguarded twin on the handoff shows the second create is a real hazard.
 **Alternatives:** Leave the old controls undeclared on the rubric (the Q16 note from day 4 would stay a comment instead of a checked fact).
 
+
+## D33. Fault schedules come from a generator seeded by scenario and seed; seed 0 is clean (2026-11-21)
+
+**Decision:** `fault_schedule(scenario, seed, rate, kinds)` returns `{}` for seed 0. For any other seed it builds `random.Random(f"{scenario}|{seed}")` and walks every write tool of the scenario's reference in name order and every attempt number it can reach; each attempt is faulted with probability `rate` (default 0.25) with a kind drawn from `kinds` (default all three). The same plan is used for the guarded run and the baseline.
+**Why:** A string seed is hashed the same way in every Python process, so seed 7 is the same faults on Pavan's Mac and in tests, and a failing seed can be rerun with `run --fault`. The clean seed 0 keeps a control in every eval: if seed 0 fails, the problem is not the faults. Running both arms on the same plan makes the guard the only difference.
+**Alternatives:** `hash()` of a tuple (salted per process for strings); one global seed for all scenarios (adding a scenario would change every other scenario's plans); hand written plans only (the controls already cover those).
+
+## D34. Attempt numbers to fault: the reference's calls per tool times 1 + max retries (2026-11-21)
+
+**Decision:** `writes_per_tool` counts each write tool in the scenario's scripted reference; the reachable attempt numbers are 1 to count x (1 + `DEFAULT_MAX_RETRIES`). For rollback_announce that is 6 for `set_status` and `send_notice` and 3 for the others.
+**Why:** Faults are keyed by per tool attempt numbers on the desk (D5). Numbers past what a run can reach would never fire and would only make `rate` mean less than it says; numbers below it cover a fault on any write, first try or retry.
+**Alternatives:** A fixed range such as 1 to 5 for every tool (wasted or missing attempts depending on the scenario); faulting per write instead of per attempt (would need a second fault model in the desk).
+
+## D35. Summary rows, the invariant and what a 503 measures (2026-11-21)
+
+**Decision:** `Row` counts, per scenario and guard, runs, passes, runs with a duplicated effect, runs with a missing effect, duplicated effects (an `xN` duplicate counts N-1), missing effects, unknowns, escalations, mean rubric score, and the failing and duplicating seeds. `Summary` adds ALL rows per guard and `ok(min_pass_rate)`: no duplicated effect with the guard on and the guarded pass rate at least the floor. The duplicate rate is reported separately from the pass rate.
+**Why:** The week's claim is "never twice", which the pass rate alone hides: with 503s only, guard on and off both pass 18/40, because a refused write is missing in both arms and the scripted reference does not ask again. With timeouts only the guard passes 39/40 and the baseline 21/40 with 29 duplicated effects; the one guarded failure is a write whose three attempts were all lost before commit, left unknown and not resent (at most once, D8). Separate duplicate and missing columns say which kind of harm each arm does.
+**Alternatives:** Pass rate only (cannot tell a missing write from a double one); make the reference re-ask after a 503 (would measure a script, not the guard; a real model may do it and the live eval will show it).
+
+## D36. CLI eval and one quiz_model check (2026-11-21)
+
+**Decision:** `eval` with `--scenario` (repeatable, default all), `--seeds` (default 10), `--rate`, `--kind` (repeatable), `--no-probe`, `--model` or `--fake`, `--min-pass-rate`, `--json` or `--markdown`, and `--record` (one run report per line with `model` and `seed`). Exit 0 when `Summary.ok`, 1 when not, 2 for bad flags (seeds below 1, rates outside 0 to 1), 4 when Ollama is not ready, matching `run`. quiz_model gains one eval check: 10 fake seeds over every scenario with no guarded duplicate and at least one baseline duplicate (36 checks); live mode runs 3 seeds of outage_followup with the model.
+**Why:** Day 7 needs a one line command that records the model and rebuilds the results table, as in weeks 03 and 04. The baseline duplicate requirement in the fake check proves the schedules actually hit the hazard.
+**Alternatives:** A separate script under results/ (another entry point to keep in sync); live eval of every scenario in quiz_model (slow on a laptop; the full eval is the `eval` command).
