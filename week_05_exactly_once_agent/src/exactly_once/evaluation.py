@@ -80,17 +80,24 @@ class Row:
     dup_seeds: list[int] = field(default_factory=list)
 
     def add(self, seed: int, r: Report) -> None:
+        self.add_record(seed, r.to_dict())
+
+    def add_record(self, seed: int, d: dict[str, Any]) -> None:
+        """Fold one run in from its JSON report, so a recorded file rebuilds the
+        same row as the live eval (D37)."""
+        check = d.get("check") or {}
         self.runs += 1
-        self.passed += r.passed
-        extra = sum(int(d.rsplit(" x", 1)[1]) - 1 for d in r.check.duplicates)
+        self.passed += bool(d.get("passed"))
+        extra = sum(int(x.rsplit(" x", 1)[1]) - 1 for x in check.get("duplicates", []))
         self.duplicates += extra
         self.dup_runs += extra > 0
-        self.missing += len(r.check.missing)
-        self.missing_runs += bool(r.check.missing)
-        self.unknown += r.unknown
-        self.escalations += len(r.escalations)
-        self.score_sum += r.grade.score if r.grade else 0
-        if not r.passed:
+        missing = check.get("missing", [])
+        self.missing += len(missing)
+        self.missing_runs += bool(missing)
+        self.unknown += (d.get("journal_counts") or {}).get("unknown", 0)
+        self.escalations += len(d.get("escalations") or [])
+        self.score_sum += (d.get("grade") or {}).get("score", 0)
+        if not d.get("passed"):
             self.failed_seeds.append(seed)
         if extra:
             self.dup_seeds.append(seed)
@@ -213,7 +220,8 @@ def evaluate(make_client: Callable[[str], LLMClient], model: str = "fake",
                 row.add(seed, r)
                 if record is not None:
                     d = r.to_dict()
-                    d.update(model=model, seed=seed)
+                    d.update(model=model, seed=seed, rate=rate, kinds=list(kinds),
+                             pager_probe=pager_probe)
                     record(d)
         rows += [on, off]
     return Summary(model, seeds, rate, kinds, rows, pager_probe)
@@ -221,3 +229,68 @@ def evaluate(make_client: Callable[[str], LLMClient], model: str = "fake",
 
 def summary_json(s: Summary) -> str:
     return json.dumps(s.to_dict(), sort_keys=True)
+
+
+class RecordError(ValueError):
+    """A recorded eval file that cannot be read back (report exit 2)."""
+
+
+def load_records(paths: Iterable[Any]) -> list[dict[str, Any]]:
+    """Every JSON line of the given eval record files, in file order."""
+    records: list[dict[str, Any]] = []
+    for path in paths:
+        try:
+            text = open(path, encoding="utf-8").read()
+        except OSError as exc:
+            raise RecordError(f"cannot read {path}: {exc.strerror}") from exc
+        for n, line in enumerate(text.splitlines(), 1):
+            if not line.strip():
+                continue
+            try:
+                d = json.loads(line)
+            except json.JSONDecodeError as exc:
+                raise RecordError(f"{path}:{n}: not JSON ({exc.msg})") from exc
+            if not isinstance(d, dict) or "scenario" not in d or "guard" not in d:
+                raise RecordError(f"{path}:{n}: not a run report (no scenario or guard)")
+            records.append(d)
+    return records
+
+
+def summaries_from_records(records: Iterable[dict[str, Any]]) -> list[Summary]:
+    """Rebuild one Summary per model from recorded run reports (D37).
+
+    A record without `seed` counts as seed 0 and one without `model` as
+    "unknown". Rate, kinds and the probe flag come from the first record of
+    the model that has them (files recorded before day 7 lack them: shown as
+    unknown). If a (model, scenario, seed, guard) run was recorded twice, the
+    last record wins, so rerunning the baseline into the same file does not
+    count a seed twice."""
+    latest: dict[tuple[str, str, int, bool], dict[str, Any]] = {}
+    meta: dict[str, dict[str, Any]] = {}
+    for d in records:
+        model = str(d.get("model") or "unknown")
+        key = (model, d["scenario"], int(d.get("seed", 0)), bool(d["guard"]))
+        latest.pop(key, None)
+        latest[key] = d
+        m = meta.setdefault(model, {})
+        for f in ("rate", "kinds", "pager_probe"):
+            if f in d and f not in m:
+                m[f] = d[f]
+    out: list[Summary] = []
+    for model in sorted(meta):
+        keys = sorted(k for k in latest if k[0] == model)
+        rows: list[Row] = []
+        for name in sorted({k[1] for k in keys}):
+            for guard in (True, False):
+                row = Row(name, guard)
+                for k in keys:
+                    if k[1] == name and k[3] == guard:
+                        row.add_record(k[2], latest[k])
+                if row.runs:
+                    rows.append(row)
+        seeds = len({k[2] for k in keys})
+        m = meta[model]
+        out.append(Summary(model, seeds, m.get("rate", "unknown"),
+                           tuple(m.get("kinds") or ("unknown",)), rows,
+                           bool(m.get("pager_probe", True))))
+    return out

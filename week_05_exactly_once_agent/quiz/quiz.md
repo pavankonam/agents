@@ -126,3 +126,20 @@ Answer: 1, because the guarded pass rate is below 0.99 although the invariant ho
 Verified: `test_cli_eval_exit_codes` asserts 1 for the first command, 0 for seeds 1 with floor 1.0 and 2 for `--seeds 0` or `--rate 1.5`; `Summary.ok` checks `duplicates == 0 and pass_rate >= min_pass_rate`. **PASS**
 
 Day 6 result: 4/4 PASS.
+
+
+## Day 7 (2026-11-22)
+
+**Q26. `eval --fake --seeds 10 --record results/fake_eval.jsonl` then `report results/fake_eval.jsonl`. Is the output the same, and how many lines does the file hold?**
+Answer: Identical, because both paths count runs through `Row.add_record` on the same report dicts. 80 lines: 4 scenarios x 10 seeds x guard on and off.
+Verified: `diff` of the two outputs printed nothing; `wc -l` gave 80; quiz_model prints `report round trip (80 recorded runs): OK`; `test_report_rebuilds_the_live_summary_exactly`. **PASS**
+
+**Q27. The baseline is recorded twice into the same file. Does `report` count every seed twice?**
+Answer: No. Records are keyed by (model, scenario, seed, guard) and the last one wins, so the summary still has 40 runs per guard.
+Verified: `report` on the file concatenated with itself printed the same ALL rows (28/40 and 20/40), exit 0; `test_rerecorded_seed_counts_once_and_models_split`. **PASS**
+
+**Q28. What exit code does `report` give for a missing file, and for a file in which one guarded run has `create_ticket x2` in its duplicates?**
+Answer: 2 for the missing file (`report: cannot read ...`). 1 for the duplicate, with the invariant line `BROKEN (1 duplicated effects)`, because `Summary.ok` requires zero guarded duplicates.
+Verified: `report /tmp/w5/none.jsonl` printed `cannot read ... No such file or directory`, exit 2; `test_guarded_duplicate_in_a_record_is_exit_1` and `test_bad_or_empty_files_are_exit_2`. **PASS**
+
+Day 7 result: 3/3 PASS.

@@ -48,8 +48,9 @@ PYTHONPATH=src python3 -m exactly_once run --control rollback_out_of_order    # 
 PYTHONPATH=src python3 -m exactly_once run --control lost_outcome_surfaced    # rubric 4/4: the summary admits the unknown
 PYTHONPATH=src python3 -m exactly_once eval --fake --seeds 10   # every scenario, 10 seeded fault plans, guard on vs off
 PYTHONPATH=src python3 -m exactly_once eval --fake --kind timeout_after --kind timeout_before --markdown
-python3 -m pytest -q                                         # 170 tests, fake LLM
-python3 quiz/quiz_model.py --fake                            # 36 checks
+PYTHONPATH=src python3 -m exactly_once report results/*_eval.jsonl --markdown   # rebuild the table from records
+python3 -m pytest -q                                         # 176 tests, fake LLM
+python3 quiz/quiz_model.py --fake                            # 37 checks
 python3 quiz/quiz_model.py --record results/qwen3_4b.jsonl   # live quiz with the model
 ```
 
@@ -59,6 +60,33 @@ Fault spec: `tool:attempt:kind` with kind `timeout_before` (lost before it is ap
 
 Fake eval, 10 seeds, default rate and kinds: guard on 28/40 (70%) with 0 duplicated effects; guard off 20/40 (50%) with 9 runs and 10 effects duplicated. With timeouts only the guard passes 39/40 and the baseline 21/40 (29 duplicated effects); with 503s only both pass 18/40, because a refused write is a missing write, not a duplicate (D35).
 
+`report FILE...` rebuilds the same summary from files written by `eval --record`, one per model (the last record of each scenario, seed and guard counts). Exit codes: 0 the invariant holds for every model, 1 a guarded run duplicated an effect, 2 a file is unreadable or holds no run.
+
+## Results
+
+Record the real model and rebuild the table (Ollama running):
+
+```bash
+bash results/run_baseline.sh            # qwen3:4b, 3 seeds; or: bash results/run_baseline.sh llama3.2:3b 5
+```
+
+From [results/RESULTS.md](results/RESULTS.md), scripted reference (`fake`), 10 seeds per scenario, fault rate 0.25, all three fault kinds:
+
+| scenario | guard | pass | runs with a duplicate | duplicated effects | missing effects |
+|---|---|---|---|---|---|
+| outage_followup | on | 6/10 | 0 | 0 | 9 |
+| outage_followup | off | 3/10 | 3 | 3 | 9 |
+| rollback_announce | on | 5/10 | 0 | 0 | 10 |
+| rollback_announce | off | 4/10 | 1 | 1 | 10 |
+| sev1_page | on | 10/10 | 0 | 0 | 0 |
+| sev1_page | off | 9/10 | 1 | 1 | 0 |
+| team_handoff | on | 7/10 | 0 | 0 | 5 |
+| team_handoff | off | 4/10 | 4 | 5 | 5 |
+| **ALL** | **on** | **28/40** | **0** | **0** | 24 |
+| ALL | off | 20/40 | 9 | 10 | 24 |
+
+The guard never duplicated an effect; the baseline did in 9 of 40 runs. The missing effects are the same in both arms: they come from 503s (nothing applied, and the reference does not ask again) and from writes whose every attempt was lost, which the guard leaves unknown rather than resend (D35). The qwen3:4b row is pending: run the script above on the Mac.
+
 ## Status
 
-Day 6 of 7: service, journal, guarded executor, approvals bound to one exact action, crash and resume with reconcile by key, a pager without keys (probe or escalate), four scenarios with order checks, a grading rubric, 27 controls, eval over seeded fault schedules (guard on vs off, lines, JSON or Markdown), CLI, quiz. Next: close out with results/run_baseline.sh for qwen3:4b, results table and retro (day 7).
+Done (2026-11-16 to 2026-11-22): service, journal, guarded executor, approvals bound to one exact action, crash and resume with reconcile by key, a pager without keys (probe or escalate), four scenarios with order checks, a grading rubric, 27 controls, eval over seeded fault schedules (guard on vs off), `report` from recorded runs, results script and table, CLI, quiz (28 questions: 27 PASS first time, 1 FAIL on day 1 fixed the same day). Retro at the end of [decision.md](decision.md).

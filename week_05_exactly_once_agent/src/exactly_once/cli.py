@@ -1,4 +1,4 @@
-"""Command line: list, check, run, controls, crash and resume, eval (D14, D23, D36)."""
+"""Command line: list, check, run, controls, crash and resume, eval, report (D14, D23, D36, D38)."""
 
 from __future__ import annotations
 
@@ -13,7 +13,8 @@ from .scenario import SCENARIOS
 from .approval import APPROVERS
 from .scripted import CONTROL_NOTES, CONTROLS, make_approver, reference_client, run_control
 from .service import FAULT_KINDS, WRITE_TOOLS, OpsDesk
-from .evaluation import DEFAULT_RATE, DEFAULT_SEEDS, evaluate, summary_json
+from .evaluation import (DEFAULT_RATE, DEFAULT_SEEDS, RecordError, evaluate, load_records,
+                         summaries_from_records, summary_json)
 
 
 def parse_fault(spec: str) -> tuple[tuple[str, int], str]:
@@ -77,7 +78,33 @@ def build_parser() -> argparse.ArgumentParser:
     fmt.add_argument("--json", action="store_true")
     fmt.add_argument("--markdown", action="store_true")
     e.add_argument("--record", type=Path, help="append one JSON report per run")
+    rp = sub.add_parser("report", help="rebuild the eval summary from recorded JSONL")
+    rp.add_argument("files", nargs="+", type=Path, help="files written by eval --record")
+    rfmt = rp.add_mutually_exclusive_group()
+    rfmt.add_argument("--json", action="store_true")
+    rfmt.add_argument("--markdown", action="store_true")
     return p
+
+
+def cmd_report(args, out) -> int:
+    """One summary per model from recorded runs. Exit 0 when the invariant holds
+    for every model, 1 when a guarded run duplicated an effect, 2 when a file is
+    unreadable or holds no run (D38)."""
+    try:
+        summaries = summaries_from_records(load_records(args.files))
+    except RecordError as exc:
+        print(f"report: {exc}", file=out)
+        return 2
+    if not summaries:
+        print("report: no recorded runs in " + ", ".join(map(str, args.files)), file=out)
+        return 2
+    if args.json:
+        print(json.dumps([s.to_dict() for s in summaries], sort_keys=True), file=out)
+    elif args.markdown:
+        print("\n\n".join(s.markdown() for s in summaries), file=out)
+    else:
+        print("\n".join(line for s in summaries for line in s.lines()), file=out)
+    return 0 if all(s.ok() for s in summaries) else 1
 
 
 def cmd_eval(args, out) -> int:
@@ -135,6 +162,8 @@ def main(argv: list[str] | None = None, out=None) -> int:
         return 0 if ok else 4
     if args.cmd == "eval":
         return cmd_eval(args, out)
+    if args.cmd == "report":
+        return cmd_report(args, out)
     scenario = SCENARIOS[args.scenario]
     if args.crash_at is not None and (args.crash_at < 1 or not args.journal or not args.desk):
         print("--crash-at needs N >= 1, --journal and --desk", file=out)

@@ -31,6 +31,11 @@ duplicated effect on any seed. In --fake mode it runs 10 seeds and the
 naive baseline must also show at least one duplicate (the faults are real);
 live mode runs 3 seeds of outage_followup with the model, guard on and off.
 
+Day 7 adds a report round trip check (D38): the eval's runs are kept as the
+JSON lines `eval --record` writes, rebuilt with summaries_from_records (what
+`report` uses), and the rebuilt summary must equal the live one field for
+field.
+
 --fake runs the scripted reference on the same six plans (all must
 pass with every effect once) and then every control in scripted.CONTROLS,
 which must end exactly as its Expect says: passed, end reason, deduped,
@@ -58,7 +63,8 @@ from exactly_once.llm import DEFAULT_MODEL, OllamaClient, check_ollama  # noqa: 
 from exactly_once.scenario import SCENARIOS  # noqa: E402
 from exactly_once.scripted import CONTROLS, make_approver, reference_client, run_control  # noqa: E402
 from exactly_once.service import TIMEOUT_AFTER, TIMEOUT_BEFORE  # noqa: E402
-from exactly_once.evaluation import evaluate  # noqa: E402
+import json  # noqa: E402
+from exactly_once.evaluation import evaluate, summaries_from_records  # noqa: E402
 
 FAULT_PLANS = {
     "no_faults": {},
@@ -97,17 +103,26 @@ def run_controls(out) -> int:
 
 
 def run_eval_check(fake: bool, model: str, out) -> int:
-    """One check: no duplicate with the guard on (and, faked, some without)."""
+    """Two checks: no duplicate with the guard on (and, faked, some without), and
+    the summary rebuilt from the recorded lines equals the live one (D38)."""
+    lines: list[str] = []
+
+    def record(d):
+        lines.append(json.dumps(d, sort_keys=True))
     if fake:
-        s = evaluate(reference_client, "fake", seeds=10)
+        s = evaluate(reference_client, "fake", seeds=10, record=record)
     else:
         s = evaluate(lambda name: OllamaClient(model), model,
-                     scenarios=["outage_followup"], seeds=3)
+                     scenarios=["outage_followup"], seeds=3, record=record)
     print("[eval]", file=out)
     print("\n".join(s.lines()), file=out)
     ok = s.total(True).duplicates == 0 and (not fake or s.total(False).duplicates > 0)
     print(f"eval check: {'OK' if ok else 'FAIL'}", file=out)
-    return 0 if ok else 1
+    rebuilt = summaries_from_records(json.loads(x) for x in lines)
+    same = len(rebuilt) == 1 and rebuilt[0].to_dict() == s.to_dict()
+    print(f"report round trip ({len(lines)} recorded runs): {'OK' if same else 'FAIL'}",
+          file=out)
+    return (not ok) + (not same)
 
 
 def main(argv: list[str] | None = None, out=None) -> int:
@@ -150,7 +165,7 @@ def main(argv: list[str] | None = None, out=None) -> int:
     if args.fake:
         failures += run_controls(out)
     failures += run_eval_check(args.fake, args.model, out)
-    total = len(PLANS) + 1 + (len(CONTROLS) if args.fake else 0)
+    total = len(PLANS) + 2 + (len(CONTROLS) if args.fake else 0)
     print(f"quiz_model: {total - failures}/{total} checks passed", file=out)
     return 0 if failures == 0 else 1
 

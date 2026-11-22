@@ -64,6 +64,10 @@ flowchart TD
     SUM --> INV{guard on produced<br/>a duplicate?}
     INV -->|no, pass rate >= floor| X0[exit 0]
     INV -->|yes, or below floor| X1[exit 1]
+    P --> REC[eval --record: one JSON report per run<br/>with model, seed, rate, kinds]
+    REC --> RP[report FILE...: Row.add_record per line,<br/>last record per run key wins, one Summary per model]
+    RP --> SUM
+    RP --> RES[results/run_baseline.sh rebuilds<br/>results/RESULTS.md]
 ```
 
 ## How it works
@@ -85,6 +89,8 @@ flowchart TD
 12. Scenarios and the rubric (day 5): `rollback_announce` chains two statuses and two notices on one ticket and declares order pairs (in_progress before resolved before the all clear); the check compares the sequence numbers of the first matching effects. `team_handoff` creates two tickets; each expected create binds its own placeholder (`$new` for search, `$second` for payments) to the first matching create effect not yet bound, so the comment and notice must name both real ids. Every report then gets a rubric: completion and exactly once (together the verdict), whether each `unknown` write is named as uncertain in the finish summary, and calls over the scenario's `reference_steps`. The rubric never changes pass or fail.
 
 13. Eval (day 6): `eval` runs each scenario on seeds 0 to N-1. `fault_schedule` turns `scenario|seed` into a fault plan: seed 0 is clean, and otherwise every attempt number a write tool can reach in the reference (its calls times 1 + max retries) is faulted with probability `rate`, kind drawn from `kinds`. Each plan runs twice on a fresh desk, guard on and off, and the reports fold into rows per scenario and guard plus ALL rows. The exit code holds the invariant of the week: any duplicated effect with the guard on is exit 1.
+
+14. Report and results (day 7): `eval --record` writes one run report per line with model, seed, rate, kinds and the probe flag. `report FILE...` folds those lines through the same `Row.add_record` the live eval uses (last record per model, scenario, seed and guard wins) and prints one summary per model; exit 1 if any guarded run duplicated an effect, 2 for unreadable files. `results/run_baseline.sh` records qwen3:4b and rebuilds `results/RESULTS.md` from every `results/*_eval.jsonl`.
 
 ## Scenarios
 

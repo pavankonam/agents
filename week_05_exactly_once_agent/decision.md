@@ -218,3 +218,38 @@ Each entry: what was decided, why, and what else was considered. New entries are
 **Decision:** `eval` with `--scenario` (repeatable, default all), `--seeds` (default 10), `--rate`, `--kind` (repeatable), `--no-probe`, `--model` or `--fake`, `--min-pass-rate`, `--json` or `--markdown`, and `--record` (one run report per line with `model` and `seed`). Exit 0 when `Summary.ok`, 1 when not, 2 for bad flags (seeds below 1, rates outside 0 to 1), 4 when Ollama is not ready, matching `run`. quiz_model gains one eval check: 10 fake seeds over every scenario with no guarded duplicate and at least one baseline duplicate (36 checks); live mode runs 3 seeds of outage_followup with the model.
 **Why:** Day 7 needs a one line command that records the model and rebuilds the results table, as in weeks 03 and 04. The baseline duplicate requirement in the fake check proves the schedules actually hit the hazard.
 **Alternatives:** A separate script under results/ (another entry point to keep in sync); live eval of every scenario in quiz_model (slow on a laptop; the full eval is the `eval` command).
+
+## D37. Rows fold from the JSON report, so recorded runs rebuild the same summary (2026-11-22)
+
+**Decision:** `Row.add_record(seed, dict)` is the one place a run is counted; `Row.add(seed, Report)` calls it with `report.to_dict()`. Every `eval --record` line now also carries `rate`, `kinds` and `pager_probe` next to `model` and `seed`. `summaries_from_records` groups records by model, keeps the last record of each (model, scenario, seed, guard), and builds one `Summary` per model. A record without `seed` counts as seed 0, without `model` as "unknown", and missing run settings print as unknown.
+**Why:** The results table must come from what was recorded, not from a second live run, and a single counting path means the rebuilt table cannot drift from the live one (the round trip is checked field for field in tests and quiz_model). Last record wins so that running the baseline twice into one file does not double count seeds.
+**Alternatives:** Pickle the `Summary` (not readable, breaks on refactors); store only the summary JSON (loses the per run evidence behind each number); count from `Report` objects and duplicate the logic for dicts (two paths that can disagree).
+
+## D38. `report` command and a round trip check (2026-11-22)
+
+**Decision:** `report FILE...` reads JSONL written by `eval --record` and prints one summary per model as lines, `--json` (a list) or `--markdown`. Exit 0 when every model keeps the invariant (no duplicated effect with the guard on), 1 when any does not, 2 when a file is unreadable, a line is not JSON or not a run report, or no run is found. quiz_model gains a check: the eval's records rebuilt by `summaries_from_records` equal the live summary (37 checks).
+**Why:** Same shape as week 04's `report`, so the closing script can rebuild the table from every recorded model. Exit 1 on a broken invariant lets a recorded file be audited later without rerunning anything.
+**Alternatives:** A `--min-pass-rate` floor on report (a floor belongs to the run that set the target; the invariant is the only property that must hold for every file); merge models into one table (hides which model did what).
+
+## D39. Results: run_baseline.sh, committed fake records, RESULTS.md (2026-11-22)
+
+**Decision:** `results/run_baseline.sh [model] [seeds]` checks Ollama, records `eval --model MODEL --seeds N` (default qwen3:4b, 3 seeds) into `results/<slug>_eval.jsonl` (replacing that model's file), and rebuilds `results/RESULTS.md` from every `results/*_eval.jsonl` with `report --markdown`. `results/fake_eval.jsonl` (10 seeds, 80 runs) and the table built from it are committed so the repo shows real numbers today.
+**Why:** The scheduled run has no Ollama, so the live baseline must be one command Pavan runs on the Mac. The eval exit code is ignored in the script (`|| true`) because a broken invariant must still be written into the table, where `report` shows it as BROKEN.
+**Alternatives:** Run Ollama in the scheduled job (not available there); write the table by hand (goes stale).
+
+## Retro (2026-11-22)
+
+**What worked**
+* Judging only from the service's effect list (D10, D11) kept every later feature honest: approvals, crash and resume, the pager and the eval all had to show up as "each expected effect exactly once" in the same place.
+* Controls with declared outcomes plus unguarded twins (D13) proved each fault is a real hazard: every guarded control has a baseline that duplicates under the same faults.
+* Invariant tests over every crash point (days 3 to 5) and over 30 seeds per scenario (day 6) check the claim as a property, not only through hand picked examples.
+* The fake eval makes the core claim measurable: 0 duplicated effects with the guard on against 10 without, at the same pass rate cost from 503s in both arms (D35).
+
+**What did not**
+* The live qwen3:4b baseline is still not recorded; it now needs one command (`bash results/run_baseline.sh`) but this is the third week it carries over. Next week's PRD should put the live run on day 3 at the latest.
+* A 503 counts as a missing write in both arms, so the pass rate mixes "the guard refused to guess" with "the model did not try again". A retry on 503 policy in the scripted reference would separate them.
+* `agent.py` and `scripted.py` grew to about 680 lines together, much of it the same loop and control plumbing as weeks 03 and 04; a shared harness would cut the repetition.
+
+**Carry over**
+* Record live baselines for weeks 04 and 05.
+* Reuse the effect list verdict and the journal for any future agent that writes.

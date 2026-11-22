@@ -55,18 +55,12 @@ def test_guard_holds_under_timeouts_only_without_probe():
 
 
 def test_duplicate_count_reads_the_multiplier():
-    class R:
-        passed = False
-        unknown = 0
-        escalations: list = []
-        grade = None
-
-        class check:
-            duplicates = ["send_notice(channel~'#incidents') x3"]
-            missing: list = []
+    d = {"passed": False, "escalations": [], "grade": None, "journal_counts": {},
+         "check": {"duplicates": ["send_notice(channel~'#incidents') x3"], "missing": []}}
     row = Row("x", False)
-    row.add(4, R)
+    row.add_record(4, d)
     assert row.duplicates == 2 and row.dup_runs == 1 and row.dup_seeds == [4]
+    assert row.failed_seeds == [4] and row.score_sum == 0
 
 
 def test_cli_eval_formats_and_record(tmp_path):
