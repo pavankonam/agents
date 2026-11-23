@@ -1,9 +1,9 @@
 {
-  "current_week": 5,
-  "project_dir": "week_05_exactly_once_agent",
-  "project_name": "Exactly Once Agent",
-  "week_start": "2026-11-16",
-  "day": 7,
-  "last_run": "2026-11-22",
-  "closed": true
+  "current_week": 6,
+  "project_dir": "week_06_ledger_agent",
+  "project_name": "Ledger Agent",
+  "week_start": "2026-11-23",
+  "day": 1,
+  "last_run": "2026-11-23",
+  "closed": false
 }

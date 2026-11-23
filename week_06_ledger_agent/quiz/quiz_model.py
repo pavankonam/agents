@@ -1,0 +1,116 @@
+"""Quiz the agent through Ollama: do the scenario's task and hand off to the supervisor.
+
+    python3 quiz/quiz_model.py --fake               # scripted runs, no Ollama
+    python3 quiz/quiz_model.py [--model M] [--record PATH]
+
+A run passes when the handoff was accepted and every requirement's check
+passes on the final workspace, judged by a fresh acceptance ledger (D8). The
+model's summary never decides it.
+
+Live mode runs the model on every scenario twice: in ledger mode (the host
+checks every requirement at finish and sends failures back with evidence)
+and in prompt mode (the requirements are only in the prompt). Ledger mode
+must pass. Prompt mode is reported, not required: a false accept there is
+the failure this project measures, and it is counted on its own line.
+
+--fake runs the scripted reference in both modes (both must pass) and every
+control in scripted.CONTROLS, which must end exactly as its Expect says
+(passed, end, rejections, false accept, refused, failing ids). The prompt
+mode sloppy and clobber controls must be false accepts, which shows the
+broken work is real and the ledger is what stops it.
+
+--record PATH appends one JSON report per run.
+
+Exit codes: 0 all pass, 1 some failed, 4 Ollama not ready.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from ledger_agent.agent import LEDGER, PROMPT, report_json, report_lines, run_task  # noqa: E402
+from ledger_agent.llm import DEFAULT_MODEL, OllamaClient, check_ollama  # noqa: E402
+from ledger_agent.scenario import SCENARIOS  # noqa: E402
+from ledger_agent.scripted import CONTROLS, check_control, reference_client, run_control  # noqa: E402
+
+
+def _record(path, report):
+    if path:
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(report_json(report), sort_keys=True) + "\n")
+
+
+def run_fake(record: str | None = None, verbose: bool = False) -> tuple[int, int]:
+    passed = total = 0
+    for name in SCENARIOS:
+        for mode in (LEDGER, PROMPT):
+            r = run_task(SCENARIOS[name], reference_client(name), mode=mode, model="fake")
+            _record(record, r)
+            total += 1
+            passed += r.passed
+            print(f"{'PASS' if r.passed else 'FAIL'} reference {name} mode={mode} end={r.end} "
+                  f"rounds={r.rounds}")
+            if verbose or not r.passed:
+                print("\n".join("    " + ln for ln in report_lines(r)))
+    false_accepts = 0
+    for name, c in CONTROLS.items():
+        r = run_control(name)
+        _record(record, r)
+        miss = check_control(name, r)
+        total += 1
+        passed += not miss
+        false_accepts += r.false_accept
+        print(f"{'PASS' if not miss else 'FAIL'} control {name} ({c.mode}): end={r.end} "
+              f"passed={r.passed} rejections={r.rejections} false_accept={r.false_accept}"
+              + ("" if not miss else " | " + "; ".join(miss)))
+    total += 1
+    ok = false_accepts >= 2
+    passed += ok
+    print(f"{'PASS' if ok else 'FAIL'} prompt mode false accepts among controls: {false_accepts} (need >= 2)")
+    return passed, total
+
+
+def run_live(model: str, record: str | None = None) -> tuple[int, int]:
+    passed = total = 0
+    false_accepts = 0
+    for name, scenario in SCENARIOS.items():
+        for mode in (LEDGER, PROMPT):
+            r = run_task(scenario, OllamaClient(model), mode=mode, model=model)
+            _record(record, r)
+            print("\n".join(report_lines(r)))
+            if mode == LEDGER:
+                total += 1
+                passed += r.passed
+            else:
+                false_accepts += r.false_accept
+                print(f"(prompt mode is reported, not required: false accept={r.false_accept})")
+    print(f"prompt mode false accepts: {false_accepts}")
+    return passed, total
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--fake", action="store_true")
+    ap.add_argument("--model", default=DEFAULT_MODEL)
+    ap.add_argument("--record", metavar="PATH")
+    ap.add_argument("-v", "--verbose", action="store_true")
+    args = ap.parse_args(argv)
+    if args.fake:
+        passed, total = run_fake(args.record, args.verbose)
+    else:
+        ok, msg = check_ollama(args.model)
+        if not ok:
+            print(msg)
+            return 4
+        passed, total = run_live(args.model, args.record)
+    print(f"{passed}/{total} checks passed")
+    return 0 if passed == total else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
