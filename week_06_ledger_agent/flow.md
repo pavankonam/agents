@@ -2,8 +2,17 @@
 
 ```mermaid
 flowchart TD
-    S[Scenario: brief, starting files, requirements with checks] --> W[Workspace copy]
-    S --> P[System prompt: brief + requirement sentences, same in both modes]
+    S[Scenario: brief, starting files, hidden requirements with checks] --> W[Workspace copy]
+    S --> G{--ledger}
+    G -- given --> RQ[Scenario requirements]
+    G -- drafted --> DR[Drafter model: read files, propose_requirement]
+    DR --> HV[Host validates each check with make_check<br/>malformed, duplicate or over cap: rejected with reason<br/>no check: prompt only]
+    HV -- reason --> DR
+    HV -- done_drafting --> CV[Coverage vs hidden ledger<br/>covered, missed]
+    CV -- no enforced check, ledger mode --> NL[no_ledger]
+    CV --> RQ2[Drafted requirements D1..Dn]
+    RQ --> P[System prompt: brief + requirement sentences, same in both modes]
+    RQ2 --> P
     P --> M{Model turn}
     M -- no tool call --> N[Nudge, costs a turn] --> M
     M -- list_files / read_file / write_file --> T[Tool on the workspace<br/>bad paths refused]
@@ -18,6 +27,7 @@ flowchart TD
     A --> V[Fresh acceptance ledger on the final workspace]
     X --> V
     X2 --> V
+    NL --> V
     V --> D{Verdict}
     D -- accepted and all met --> PASS
     D -- accepted but a check fails --> FA[FAIL: false accept]
@@ -30,4 +40,5 @@ flowchart TD
 2. The worker sees the brief and the requirement sentences and works through four tools. Paths outside the workspace are refused and counted.
 3. On `finish`, the supervisor decides. In **prompt** mode it accepts. In **ledger** mode it runs every check (one round). If any fails, the worker reads which ids failed and why, and continues; after `max_rounds` rounds the run ends `rejected`.
 4. The verdict does not trust the supervisor: a fresh acceptance ledger checks the final files. Accepted work that fails a check is a **false accept**, the failure prompt only supervision lets through.
-5. Requirements without a check are shown as `unenforced` and never count as met (used from day 2 when the model drafts the ledger).
+5. Requirements without a check are shown as `unenforced` and never count as met.
+6. **Drafted ledgers (day 2):** with `--ledger drafted` a drafter model reads the starting files and proposes requirements one at a time. The host validates each check (`make_check`), replies with the reason when it refuses one, and records rules without a check as prompt only. The draft's coverage of the hidden acceptance ledger is measured statically (`covers`: same file, at least as strict). The worker and the supervisor then use the drafted requirements, but the verdict still uses the hidden ones, so a gap in the draft shows up as a false accept even in ledger mode. A draft with no enforced check ends `no_ledger` in ledger mode.

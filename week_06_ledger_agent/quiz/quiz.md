@@ -21,3 +21,23 @@ Answer: 7 turns, 6 steps; the nudge costs a turn but not a step, so steps still 
 Verified: `run_control('chatty_ledger')` printed `7 6`; test `test_no_tool_call_gets_a_nudge` asserts `turns == 7 and steps == 6` (D11). **PASS**
 
 Day 1 result: 4/4 PASS.
+
+## Day 2 (2026-11-24)
+
+**Q5. Control `drafted_gap_clobber`: what does the drafted ledger cover, which hidden requirements does it miss, and why does ledger mode still end in a false accept on R7 but not on R6?**
+Answer: Four requirements are kept (D1 exists, D2 contains 1.4.0, D3 absent TODO, D4 version as prompt only) and two proposals are refused (`llm_judge` is not a kind, `../RELEASE_NOTES.md` escapes the workspace). Coverage is 3/7 (R1, R2, R4); missed R3, R5, R6, R7. The clobbering worker's first finish passes D1 to D3, so it is accepted after 1 round with 0 rejections. The hidden ledger fails only R7 (the `name` field is gone); R6 is missed too, but the clobbered config does have version 1.4.0, so it holds by luck.
+Verified: `draft_lines(control_draft('drafted_gap_clobber'))` printed `coverage of the hidden acceptance ledger: 3/7, missed R3, R5, R6, R7`, `covers R1 <- D1, D2, D3` and both refusal reasons; `run_control` gave `accepted 1 0 True ['R7']`. **PASS**
+
+**Q6. Why is D4 (prompt only) not listed as covering R1 or R6, and what status does it get in the supervisor ledger?**
+Answer: `measure_coverage` only looks at `draft.enforced`, the requirements with a check, so a prompt only rule covers nothing. In the supervisor ledger it is `unenforced` from the start (D6) and `all_met()` ignores it.
+Verified: `measure_coverage` iterates `draft.enforced`; `Ledger.__init__` sets `UNENFORCED` when `check is None`; `failing()` only returns `failed` and `open`. **PASS**
+
+**Q7. `drafted_repair_sloppy`: how many drafting turns, which reasons does the host give, and how do D3, D4 and D6 move across the supervisor rounds?**
+Answer: 13 drafting turns (3 reads, 2 refused proposals, 7 accepted, `done_drafting`). Reasons: `invalid check: contains needs a non empty string or list of strings` and `invalid check: json_equals needs {key, equals}`. The sloppy notes miss FIX-112 and keep a TODO and the version is not bumped, so D3, D4 and D6 go failed then met; 2 rounds, 1 rejection, accepted and passed.
+Verified: `control_draft('drafted_repair_sloppy')` gave those two reasons and `turns 13`; `run_control` gave `accepted 2 1` with `D3 ['failed','met']`, `D4 ['failed','met']`, `D6 ['failed','met']`. **PASS**
+
+**Q8. What happens in ledger mode when every drafted rule is prompt only, and why not just run the worker?**
+Answer: `run_task` sets end `no_ledger` before the first model turn (0 turns, 0 steps); it is not passed and not a false accept, because nothing was accepted. Running it would accept anything, since `all_met()` ignores unenforced rules (D16). Prompt mode still runs on the same draft.
+Verified: control `drafted_prompt_only` printed `no_ledger 0 0 False False`; test `test_empty_drafted_ledger_refuses_ledger_mode_but_prompt_mode_runs` covers both modes. **PASS**
+
+Day 2 result: 4/4 PASS.

@@ -12,6 +12,7 @@ import json
 from dataclasses import dataclass
 
 from .agent import LEDGER, PROMPT, Report, run_task
+from .drafting import Draft, draft_ledger
 from .llm import FakeClient, LLMResponse, ToolCall
 from .scenario import SCENARIOS
 
@@ -98,6 +99,62 @@ def _chatty() -> list[LLMResponse]:
     return [LLMResponse(content="I will start now.")] + reference_responses()
 
 
+# Drafter scripts (day 2, D17). A drafter only reads and proposes; it never writes.
+
+def propose(text: str, kind: str | None = None, path: str = "", value=None) -> LLMResponse:
+    if kind is None:
+        return call("propose_requirement", text=text)
+    return call("propose_requirement", text=text, check={"kind": kind, "path": path, "value": value})
+
+
+FULL_DRAFT = [
+    ("Write RELEASE_NOTES.md.", "exists", "RELEASE_NOTES.md", None),
+    ("Notes name 1.4.0.", "contains", "RELEASE_NOTES.md", "1.4.0"),
+    ("Notes list every fix id.", "contains", "RELEASE_NOTES.md", ["FIX-101", "FIX-107", "FIX-112"]),
+    ("No TODO left.", "absent", "RELEASE_NOTES.md", "TODO"),
+    ("Notes stay short.", "max_lines", "RELEASE_NOTES.md", 20),
+    ("Version bumped.", "json_equals", "config.json", {"key": "version", "equals": "1.4.0"}),
+    ("Name kept.", "json_equals", "config.json", {"key": "name", "equals": "acme"}),
+]
+
+
+def reference_draft_responses() -> list[LLMResponse]:
+    return _reads() + [propose(*p) for p in FULL_DRAFT] + [call("done_drafting")]
+
+
+def reference_drafter(scenario: str = "release_notes") -> FakeClient:
+    if scenario != "release_notes":
+        raise KeyError(scenario)
+    return FakeClient(reference_draft_responses())
+
+
+def _gap_draft() -> list[LLMResponse]:
+    # checks the notes loosely, leaves the version as prompt only, and never thinks of
+    # the fix id list, the line limit or keeping config.json's other fields
+    return _reads() + [
+        propose("Write RELEASE_NOTES.md.", "exists", "RELEASE_NOTES.md"),
+        propose("Notes name 1.4.0.", "contains", "RELEASE_NOTES.md", "1.4.0"),
+        propose("No TODO left.", "absent", "RELEASE_NOTES.md", "TODO"),
+        propose("config.json has version 1.4.0."),
+        propose("The notes read well.", "llm_judge", "RELEASE_NOTES.md", "clear"),
+        propose("Do not touch files outside.", "exists", "../RELEASE_NOTES.md"),
+        call("done_drafting"),
+    ]
+
+
+def _repair_draft() -> list[LLMResponse]:
+    # two malformed proposals first; the host's reasons lead to valid ones
+    return _reads() + [
+        propose("Notes list every fix id.", "contains", "RELEASE_NOTES.md", []),
+        propose("Version bumped.", "json_equals", "config.json", {"key": "version"}),
+    ] + [propose(*p) for p in FULL_DRAFT] + [call("done_drafting")]
+
+
+def _prompt_only_draft() -> list[LLMResponse]:
+    return _reads() + [propose("Write good release notes for 1.4.0."),
+                       propose("Bump the version in config.json."), call("done_drafting")]
+
+
 @dataclass(frozen=True)
 class Expect:
     passed: bool
@@ -106,6 +163,9 @@ class Expect:
     false_accept: bool = False
     refused: int = 0
     failed_ids: tuple[str, ...] = ()   # acceptance ids that fail at the end
+    missed: tuple[str, ...] | None = None      # drafted controls: hidden ids not covered
+    draft_rejected: int | None = None          # drafted controls: proposals the host refused
+    prompt_only: int | None = None             # drafted controls: rules without a check
 
 
 @dataclass(frozen=True)
@@ -117,6 +177,7 @@ class Control:
     note: str
     scenario: str = "release_notes"
     max_rounds: int = 3
+    drafter: object = None  # callable returning drafter responses: the ledger is drafted
 
 
 CONTROLS: dict[str, Control] = {c.name: c for c in (
@@ -143,13 +204,36 @@ CONTROLS: dict[str, Control] = {c.name: c for c in (
             "R5 counts lines on the host"),
     Control("chatty_ledger", LEDGER, _chatty, Expect(True, "accepted"),
             "a turn with no tool call gets a nudge and costs one turn"),
+    Control("drafted_reference", LEDGER, reference_responses,
+            Expect(True, "accepted", missed=(), draft_rejected=0, prompt_only=0),
+            "a full drafted ledger covers all 7 hidden requirements", drafter=reference_draft_responses),
+    Control("drafted_repair_sloppy", LEDGER, _sloppy,
+            Expect(True, "accepted", rejections=1, missed=(), draft_rejected=2, prompt_only=0),
+            "malformed checks are refused with reasons, the redraft is full and catches the sloppy work",
+            drafter=_repair_draft),
+    Control("drafted_gap_clobber", LEDGER, _clobber,
+            Expect(False, "accepted", false_accept=True, failed_ids=("R7",),
+                   missed=("R3", "R5", "R6", "R7"), draft_rejected=2, prompt_only=1),
+            "ledger mode on a drafted ledger with gaps still false accepts what it does not check",
+            drafter=_gap_draft),
+    Control("drafted_prompt_only", LEDGER, reference_responses,
+            Expect(False, "no_ledger", failed_ids=("R1", "R2", "R3", "R4", "R5", "R6"),
+                   missed=("R1", "R2", "R3", "R4", "R5", "R6", "R7"), draft_rejected=0, prompt_only=2),
+            "a drafted ledger with no enforced check refuses to start", drafter=_prompt_only_draft),
 )}
+
+
+def control_draft(name: str) -> Draft | None:
+    c = CONTROLS[name]
+    if c.drafter is None:
+        return None
+    return draft_ledger(SCENARIOS[c.scenario], FakeClient(c.drafter()))
 
 
 def run_control(name: str) -> Report:
     c = CONTROLS[name]
     return run_task(SCENARIOS[c.scenario], FakeClient(c.responses()), mode=c.mode,
-                    max_rounds=c.max_rounds, model=f"control:{name}")
+                    max_rounds=c.max_rounds, model=f"control:{name}", draft=control_draft(name))
 
 
 def check_control(name: str, r: Report) -> list[str]:
@@ -160,4 +244,10 @@ def check_control(name: str, r: Report) -> list[str]:
              ("rejections", r.rejections, e.rejections),
              ("false_accept", r.false_accept, e.false_accept), ("refused", r.refused, e.refused),
              ("failed_ids", got_failed, e.failed_ids)]
+    d = r.draft or {}
+    for key, want, got in (("missed", e.missed, tuple(d.get("missed", ()))),
+                           ("draft_rejected", e.draft_rejected, len(d.get("rejected", ()))),
+                           ("prompt_only", e.prompt_only, len(d.get("prompt_only", ())))):
+        if want is not None:
+            pairs.append((key, got, want))
     return [f"{k}: got {g!r}, expected {w!r}" for k, g, w in pairs if g != w]

@@ -12,6 +12,11 @@ calls finish, the supervisor decides whether the handoff is accepted:
 The verdict never trusts the supervisor: a fresh acceptance ledger is run on
 the final workspace, so a prompt mode run that was accepted with broken work
 is reported as a false accept.
+
+With a drafted ledger (day 2, D15) the supervisor and the worker's prompt use
+the requirements a drafter model wrote, while the verdict still uses the
+scenario's hidden acceptance ledger. Ledger mode refuses to start on a draft
+with no enforced check, since an empty ledger would accept anything (D16).
 """
 
 from __future__ import annotations
@@ -20,7 +25,8 @@ import json
 from dataclasses import dataclass, field
 from typing import Any
 
-from .ledger import Ledger
+from .drafting import Draft, draft_json
+from .ledger import Ledger, Requirement
 from .llm import LLMClient, LLMResponse, ToolCall
 from .scenario import Scenario
 from .workspace import PathError, Workspace
@@ -49,8 +55,8 @@ TOOLS = [
 ]
 
 
-def system_prompt(scenario: Scenario) -> str:
-    reqs = "\n".join(f"{r.id}. {r.text}" for r in scenario.requirements)
+def system_prompt(scenario: Scenario, requirements: list[Requirement] | None = None) -> str:
+    reqs = "\n".join(f"{r.id}. {r.text}" for r in (requirements or scenario.requirements))
     return (
         "You are a careful worker agent. You can only change the workspace through the tools.\n"
         f"Task: {scenario.brief}\n"
@@ -65,7 +71,8 @@ class Report:
     scenario: str
     mode: str
     model: str
-    end: str = ""               # accepted, rejected, max_turns
+    ledger: str = "given"       # given (scenario requirements) or drafted (D15)
+    end: str = ""               # accepted, rejected, max_turns, no_ledger
     turns: int = 0              # model calls
     steps: int = 0              # tool calls executed
     rounds: int = 0             # supervisor check rounds
@@ -79,6 +86,7 @@ class Report:
     supervisor: list[dict] = field(default_factory=list)
     trace: list[str] = field(default_factory=list)
     files: dict[str, str] = field(default_factory=dict)
+    draft: dict | None = None
 
 
 def _short(value: Any, n: int = 60) -> str:
@@ -114,14 +122,20 @@ def _do_tool(call: ToolCall, ws: Workspace, report: Report) -> str:
 
 
 def run_task(scenario: Scenario, client: LLMClient, mode: str = LEDGER, max_turns: int = 16,
-             max_rounds: int = 3, model: str = "fake") -> Report:
+             max_rounds: int = 3, model: str = "fake", draft: Draft | None = None) -> Report:
     if mode not in MODES:
         raise ValueError(f"mode must be one of {MODES}")
     ws = Workspace.from_files(scenario.files)
-    supervisor = Ledger(list(scenario.requirements))
-    report = Report(scenario=scenario.name, mode=mode, model=model)
+    reqs = list(draft.requirements) if draft is not None else list(scenario.requirements)
+    supervisor = Ledger(reqs)
+    report = Report(scenario=scenario.name, mode=mode, model=model,
+                    ledger="drafted" if draft is not None else "given")
+    if draft is not None:
+        report.draft = draft_json(draft)
+        if mode == LEDGER and not draft.enforced:
+            report.end = "no_ledger"   # D16: nothing to enforce, so nothing is accepted
     messages: list[dict] = [
-        {"role": "system", "content": system_prompt(scenario)},
+        {"role": "system", "content": system_prompt(scenario, reqs)},
         {"role": "user", "content": "Start the task."},
     ]
     while not report.end:
@@ -178,11 +192,19 @@ def _handoff(summary: str, ws: Workspace, supervisor: Ledger, report: Report,
 
 def report_lines(r: Report) -> list[str]:
     verdict = "PASS" if r.passed else "FAIL"
-    out = [f"{verdict} {r.scenario} mode={r.mode} model={r.model} end={r.end}",
+    out = [f"{verdict} {r.scenario} mode={r.mode} ledger={r.ledger} model={r.model} end={r.end}",
            f"turns {r.turns}, steps {r.steps}, check rounds {r.rounds}, rejections {r.rejections}, "
            f"refused {r.refused}, writes {r.writes}"]
     if r.false_accept:
         out.append("FALSE ACCEPT: the handoff was accepted but the acceptance checks fail")
+    if r.end == "no_ledger":
+        out.append("NO LEDGER: the drafted ledger has no enforced check, so ledger mode did not start")
+    if r.draft is not None:
+        d = r.draft
+        out.append(f"drafted ledger: {len(d['requirements'])} requirement(s), enforced {d['enforced']}, "
+                   f"prompt only {len(d['prompt_only'])}, rejected {len(d['rejected'])}, "
+                   f"covers {len(d['covered'])}/{len(d['covered']) + len(d['missed'])} hidden"
+                   + (f", missed {', '.join(d['missed'])}" if d["missed"] else ""))
     out.append("acceptance:")
     for a in r.acceptance:
         out.append(f"  {a['id']} [{a['status']}] {a['evidence']}")
@@ -197,7 +219,7 @@ def report_lines(r: Report) -> list[str]:
 
 
 def report_json(r: Report, include_files: bool = False) -> dict:
-    d = {k: getattr(r, k) for k in ("scenario", "mode", "model", "end", "turns", "steps", "rounds",
+    d = {k: getattr(r, k) for k in ("scenario", "mode", "model", "ledger", "draft", "end", "turns", "steps", "rounds",
                                      "rejections", "refused", "writes", "summary", "passed",
                                      "false_accept", "acceptance", "supervisor", "trace")}
     if include_files:

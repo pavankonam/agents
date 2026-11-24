@@ -67,3 +67,39 @@ Each entry: what was decided, why, and what else was considered. New entries are
 **Decision:** `turns` counts model calls (with `max_turns`, default 16), `steps` counts tool calls executed, and a turn with no tool call is answered with one nudge and costs a turn.
 **Why:** Small local models often answer in text first; counting it as a turn bounds the run while `steps` stays comparable with `reference_steps` for the day 5 rubric.
 **Alternatives:** Ending the run on the first text answer (punishes a harmless habit of small models).
+
+## D12. The drafter proposes one requirement per call, and the host validates it (2026-11-24)
+
+**Decision:** A separate drafting loop gives the model `list_files`, `read_file`, `propose_requirement(text, check?)` and `done_drafting`, with no write tool. Each proposal goes through the same `make_check` as the scenario's own checks. Valid ones get the next id (`D1`, `D2`, ...), chosen by the host. Malformed checks, empty sentences, duplicate checks (same kind, path and value after path cleaning) and proposals past 20 are rejected with the reason in the tool reply, so the drafter can fix and propose again. Drafting ends on `done_drafting` or after 30 turns.
+**Why:** The research point is that rules have to become executable to count. One validated proposal per call gives the model an exact error per rule (the same idea as the rejection evidence for the worker), and host chosen ids cannot collide. The drafter cannot write, so drafting can never do or break the task.
+**Alternatives:** One call with the whole ledger as JSON (one bad entry would sink the rest, and the errors get vague), letting the model choose ids (collisions and ids that look like the hidden R ids), a shared loop with the worker (the drafter would see write tools).
+
+## D13. A proposal without a check is kept as prompt only, not refused (2026-11-24)
+
+**Decision:** `propose_requirement` without a `check` records the rule as `unenforced`, and the reply says the host cannot enforce it and invites a check. It is shown to the worker but never counts as met or failed.
+**Why:** Some rules really have no check kind ("keep the tone friendly"). Refusing them would hide them; keeping them makes the prompt only share of the ledger visible, which is exactly the number the research reports.
+**Alternatives:** Refuse rules without checks (hides real rules), count them as met (the bug this project is about).
+
+## D14. Coverage is static: a drafted check covers a hidden one when it is at least as strict on the same file (2026-11-24)
+
+**Decision:** `covers(drafted, hidden)`: same path, and then any drafted kind covers a hidden `exists` (every kind fails on a missing file); `contains` needs every hidden value; `max_lines` needs a limit no higher; `absent`, `regex` and `json_equals` need an equal value. A hidden requirement no drafted check covers is **missed**. Coverage is covered / hidden.
+**Why:** It is deterministic, needs no workspace, and is conservative: a missed requirement is one the supervisor will not reject, so it can end in a false accept. Equivalent but different checks (a regex that implies a `contains`) count as missed, which errs towards reporting a gap rather than hiding one.
+**Alternatives:** Behavioural coverage by running both ledgers on mutated workspaces (stronger, but needs mutation sets per scenario; a candidate for day 6 variants), asking a model whether two rules match (an LLM judge again).
+
+## D15. `--ledger drafted` swaps the supervisor's ledger and the worker's prompt, never the verdict (2026-11-24)
+
+**Decision:** `run_task(..., draft=...)` uses the drafted requirements for both the supervisor and the worker's requirement list. The verdict still comes from the scenario's hidden acceptance ledger (D8). Reports carry `ledger` (`given` or `drafted`) and the draft summary (requirements, enforced, prompt only, rejected, covered, missed, coverage). CLI: `run --ledger given|drafted` and a `draft` command that exits 0 only at full coverage.
+**Why:** In the real pipeline the worker only ever sees the drafted rules, so that is what it should read. Keeping the verdict hidden is what lets a gap show up as a false accept in ledger mode too (control `drafted_gap_clobber`), which proves enforcement is only as good as the ledger it enforces.
+**Alternatives:** Show the worker the hidden sentences (would mask drafting gaps), judge with the drafted ledger (would hide them in the score).
+
+## D16. Ledger mode refuses to start on a draft with no enforced check (2026-11-24)
+
+**Decision:** If the drafted ledger has zero requirements with a check, a ledger mode run ends `no_ledger` before the first model turn: not passed, not a false accept. Prompt mode still runs.
+**Why:** `all_met()` ignores unenforced rules, so an empty or prompt only ledger would accept anything and look like ledger supervision. Failing closed matches week 01's defaults.
+**Alternatives:** Fall back to the given ledger (silently replaces the model's work with the answer key), run anyway (an accept that checks nothing).
+
+## D17. Four drafted controls with declared drafting outcomes (2026-11-24)
+
+**Decision:** `Expect` gains optional `missed`, `draft_rejected` and `prompt_only`, and `Control` an optional `drafter` script. New controls: `drafted_reference` (7/7, passes), `drafted_repair_sloppy` (two malformed checks refused, full redraft, catches the sloppy worker after one rejection), `drafted_gap_clobber` (3/7 coverage, a prompt only version rule, two refused checks; the clobbering worker is accepted in ledger mode and the verdict fails R7: a false accept) and `drafted_prompt_only` (ends `no_ledger`). A test asserts a drafted ledger only ever lets through failures on requirements it missed.
+**Why:** Each control isolates one property of drafting: full coverage, the host's validation feedback, the cost of a gap, and fail closed on nothing enforced.
+**Alternatives:** One drafted control (would not separate validation from coverage), reactive fake drafters (same reason as D10).

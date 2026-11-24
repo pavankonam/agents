@@ -19,6 +19,14 @@ control in scripted.CONTROLS, which must end exactly as its Expect says
 mode sloppy and clobber controls must be false accepts, which shows the
 broken work is real and the ledger is what stops it.
 
+Day 2 adds drafted ledgers (D15). Live mode also lets the model draft the
+ledger from the brief, prints its coverage of the hidden acceptance ledger,
+and runs the worker in ledger mode on that drafted ledger. The drafted run is
+reported, not required: a gap in the draft is a finding about the model.
+--fake also checks that the scripted reference drafter covers every hidden
+requirement, and the drafted controls (full, repaired, gap, prompt only) run
+with the other controls.
+
 --record PATH appends one JSON report per run.
 
 Exit codes: 0 all pass, 1 some failed, 4 Ollama not ready.
@@ -34,9 +42,11 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from ledger_agent.agent import LEDGER, PROMPT, report_json, report_lines, run_task  # noqa: E402
+from ledger_agent.drafting import draft_ledger, draft_lines  # noqa: E402
 from ledger_agent.llm import DEFAULT_MODEL, OllamaClient, check_ollama  # noqa: E402
 from ledger_agent.scenario import SCENARIOS  # noqa: E402
-from ledger_agent.scripted import CONTROLS, check_control, reference_client, run_control  # noqa: E402
+from ledger_agent.scripted import (CONTROLS, check_control, reference_client,  # noqa: E402
+                                   reference_drafter, run_control)
 
 
 def _record(path, report):
@@ -71,7 +81,16 @@ def run_fake(record: str | None = None, verbose: bool = False) -> tuple[int, int
     total += 1
     ok = false_accepts >= 2
     passed += ok
-    print(f"{'PASS' if ok else 'FAIL'} prompt mode false accepts among controls: {false_accepts} (need >= 2)")
+    print(f"{'PASS' if ok else 'FAIL'} false accepts among controls: {false_accepts} (need >= 2)")
+    for name in SCENARIOS:
+        d = draft_ledger(SCENARIOS[name], reference_drafter(name))
+        total += 1
+        ok = d.end == "done" and not d.missed and not d.rejected
+        passed += ok
+        print(f"{'PASS' if ok else 'FAIL'} reference draft {name}: covers {len(d.covered)}/"
+              f"{len(d.covered) + len(d.missed)} hidden, rejected {len(d.rejected)}")
+        if verbose or not ok:
+            print("\n".join("    " + ln for ln in draft_lines(d)))
     return passed, total
 
 
@@ -89,7 +108,15 @@ def run_live(model: str, record: str | None = None) -> tuple[int, int]:
             else:
                 false_accepts += r.false_accept
                 print(f"(prompt mode is reported, not required: false accept={r.false_accept})")
-    print(f"prompt mode false accepts: {false_accepts}")
+        d = draft_ledger(scenario, OllamaClient(model))
+        print("\n".join(draft_lines(d)))
+        r = run_task(scenario, OllamaClient(model), mode=LEDGER, model=model, draft=d)
+        _record(record, r)
+        print("\n".join(report_lines(r)))
+        false_accepts += r.false_accept
+        print(f"(drafted ledger run is reported, not required: coverage {d.coverage():.2f}, "
+              f"false accept={r.false_accept})")
+    print(f"false accepts (prompt mode and drafted ledgers): {false_accepts}")
     return passed, total
 
 

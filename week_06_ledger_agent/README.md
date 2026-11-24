@@ -19,6 +19,10 @@ python3 -m ledger_agent run --mode prompt
 python3 -m ledger_agent run --fake       # scripted reference, no Ollama
 python3 -m ledger_agent controls         # every scripted control vs its declared outcome
 python3 -m ledger_agent run --control sloppy_prompt   # see a false accept
+python3 -m ledger_agent draft            # the model drafts its own ledger; coverage vs the hidden one
+python3 -m ledger_agent draft --fake     # scripted drafter, 7/7 coverage
+python3 -m ledger_agent run --ledger drafted          # draft first, then supervise with the draft
+python3 -m ledger_agent run --control drafted_gap_clobber   # a gap in the draft becomes a false accept
 python3 quiz/quiz_model.py --fake        # quiz the agent without Ollama
 python3 quiz/quiz_model.py               # quiz the agent through Ollama
 python3 -m pytest -q                     # tests, fake LLM only
@@ -28,4 +32,4 @@ python3 -m pytest -q                     # tests, fake LLM only
 
 ## Status
 
-Day 1 of 7: workspace, six check kinds, requirement ledger, `release_notes` scenario with 7 requirements, prompt and ledger supervisors, verdict with false accepts, 10 controls, CLI, quiz_model (13 checks in `--fake`), 70 tests. Next: the model drafts its own ledger and the host validates it.
+Day 2 of 7: workspace, six check kinds, requirement ledger, `release_notes` scenario with 7 requirements, prompt and ledger supervisors, verdict with false accepts. Day 2 added model drafted ledgers: the model proposes requirements with checks, the host validates each one (refusing malformed, duplicate or escaping checks with the reason), keeps rules without a check as prompt only, and measures coverage of the hidden acceptance ledger; `run --ledger drafted` supervises with the draft while the verdict stays hidden, so a gap shows up as a false accept even in ledger mode. 14 controls, quiz_model 18 checks in `--fake`, 95 tests. Next: planner, writer and reviewer handoffs, each gated by its own slice of the ledger.
