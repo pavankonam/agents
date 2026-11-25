@@ -41,3 +41,23 @@ Answer: `run_task` sets end `no_ledger` before the first model turn (0 turns, 0 
 Verified: control `drafted_prompt_only` printed `no_ledger 0 0 False False`; test `test_empty_drafted_ledger_refuses_ledger_mode_but_prompt_mode_runs` covers both modes. **PASS**
 
 Day 2 result: 4/4 PASS.
+
+## Day 3 (2026-11-25)
+
+**Q9. Control `team_clobber_ledger`: why does the writer gate accept a config.json that lost its name field, and what happens at the reviewer's first approve?**
+Answer: The writer slice is R1 to R6 and R7 (keep name) belongs only to the reviewer slice, so the writer's first finish passes all 6 checks. The reviewer's approve runs R1 to R7, R7 fails, and the approval is refused (round 1) listing R7. The reviewer then rejects with R7, which is founded, so the writer is sent back with `config.json has no key 'name'`, restores the file, and its gate passes again (writer rounds 2). The second approve passes (reviewer rounds 2). Counts: approvals refused 1, review rejections 1, reviewer gate rejections 1, passed.
+Verified: `team --control team_clobber_ledger` printed `Approval refused (check round 1): failing on the host: R7`, the handoff `reviewer -> writer (Reviewer rejected R7: ... -> config.json has no key 'name')`, `writer: ... rounds 2` and `reviewer: ... rounds 2, rejections 1`. **PASS**
+
+**Q10. Control `team_unfounded_ledger`: what happens to `reject(R2)` and `reject(R9)`, and do they use check rounds?**
+Answer: R2 is in the slice but its check passes, so the reject is refused (`R2 passes on the host`); R9 is not in the reviewer slice, so it is refused with the list of valid ids. Both count as unfounded (2) and the writer is never sent back. They do not run a check round: the reviewer ends with 1 round, from the approve that passes.
+Verified: trace lines `rev 2 reject(R2) -> error: R2 passes on the host` and `rev 3 reject(R9) -> error: reject must name a requirement id of the review slice`; `roles['reviewer']` gave `rounds 1, rejections 0`, end `accepted`. **PASS**
+
+**Q11. Control `team_short_plan_prompt`: which acceptance ids fail, and why does the plan's mistake reach the release notes?**
+Answer: P2 (PLAN.md is missing FIX-112) and R3 (the notes miss FIX-112). In prompt mode no gate runs a round (every role has rounds 0), so the short plan is handed to the writer, which follows it and writes two fixes; the reviewer approves without a check. It is a false accept. The same scripts in ledger mode are caught twice: the planner gate on P2 and the writer gate on R3.
+Verified: `team --control team_short_plan_prompt` printed `FALSE ACCEPT`, `P2 [failed] PLAN.md is missing 'FIX-112'` and rounds 0 for all roles; `team_short_plan_ledger` gave planner and writer each `rounds 2, rejections 1`. **PASS**
+
+**Q12. Control `team_rubber_stamp_ledger` approves four times on a clobbered config with `max_rounds=3`. How does it end, and why is the fourth approve never seen?**
+Answer: Approvals 1 and 2 are refused (approvals refused 2, reviewer gate rejections 2). The third approve runs round 3, R7 still fails and no rounds are left, so the run ends `rejected` with `stopped_at` reviewer after 4 reviewer steps (one read, three approves). Not a false accept; the verdict fails R7 only.
+Verified: `run_team_control('team_rubber_stamp_ledger')` gave `reviewer rejected False ['R7'] 4`, and the CLI showed `rounds 3, rejections 2` and three `Approval refused` lines. **PASS**
+
+Day 3 result: 4/4 PASS.

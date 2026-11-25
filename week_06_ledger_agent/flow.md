@@ -42,3 +42,33 @@ flowchart TD
 4. The verdict does not trust the supervisor: a fresh acceptance ledger checks the final files. Accepted work that fails a check is a **false accept**, the failure prompt only supervision lets through.
 5. Requirements without a check are shown as `unenforced` and never count as met.
 6. **Drafted ledgers (day 2):** with `--ledger drafted` a drafter model reads the starting files and proposes requirements one at a time. The host validates each check (`make_check`), replies with the reason when it refuses one, and records rules without a check as prompt only. The draft's coverage of the hidden acceptance ledger is measured statically (`covers`: same file, at least as strict). The worker and the supervisor then use the drafted requirements, but the verdict still uses the hidden ones, so a gap in the draft shows up as a false accept even in ledger mode. A draft with no enforced check ends `no_ledger` in ledger mode.
+
+## Team handoffs (day 3)
+
+```mermaid
+flowchart TD
+    S[Scenario + TeamSpec: plan requirements P1..P4, slices per role] --> WS[One workspace]
+    WS --> PL[Planner: read files, write PLAN.md only]
+    PL -- finish --> GP{Planner gate: P1..P4}
+    GP -- failing, rounds left --> PL
+    GP -- passes, or prompt mode --> WR[Writer: reads PLAN.md, writes task files, never PLAN.md]
+    GP -- no rounds left --> X[Rejected]
+    WR -- finish --> GW{Writer gate: R1..R6}
+    GW -- failing, rounds left --> WR
+    GW -- no rounds left --> X
+    GW -- passes, or prompt mode --> RV[Reviewer: read only, approve or reject]
+    RV -- approve --> GA{Review slice R1..R7 on the host}
+    GA -- passes, or prompt mode --> A[Accepted]
+    GA -- failing, rounds left --> RF[Approval refused: failing ids] --> RV
+    GA -- no rounds left --> X
+    RV -- "reject(id)" --> GR{id in slice and its check fails now?}
+    GR -- no --> UF[Unfounded: refused] --> RV
+    GR -- yes, or prompt mode --> SB[Writer sent back with rule, evidence, reason] --> WR
+    A --> V[Fresh acceptance ledger over P1..P4 and R1..R7]
+    X --> V
+    V -- accepted and all met --> PASS
+    V -- accepted but a check fails --> FA[FAIL: false accept]
+    V -- not accepted --> FAIL
+```
+
+7. **Teams (day 3):** `run_team` runs a planner, a writer and a reviewer, each with its own model conversation, over one workspace. Each handoff is gated by the role's own slice: the planner's by the plan requirements P1 to P4, the writer's by R1 to R6, the reviewer's by R1 to R7 (the reviewer owns R7, the do not break rule). The planner may only write `PLAN.md`, the writer may not change it, and the reviewer cannot write at all. The reviewer approves only when its slice passes on the host, and may only reject by naming an id whose check fails right now; anything else is refused as unfounded. A valid reject sends the writer back with the host's evidence. In prompt mode every handoff, approval and rejection is taken at its word, which is how `team_clobber_prompt` and `team_short_plan_prompt` end as false accepts. The verdict checks P1 to P4 and R1 to R7 on the final files.

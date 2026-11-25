@@ -3,6 +3,8 @@
     python3 -m ledger_agent list
     python3 -m ledger_agent check [--model M]
     python3 -m ledger_agent controls
+    python3 -m ledger_agent team [--scenario S] [--mode ledger|prompt] [--fake | --control NAME]
+                                 [--max-rounds N] [--max-turns N] [--model M] [--json] [--record PATH]
     python3 -m ledger_agent draft [--scenario S] [--fake] [--model M] [--json]
     python3 -m ledger_agent run [--scenario S] [--mode ledger|prompt] [--ledger given|drafted]
                                 [--fake | --control NAME] [--max-rounds N] [--max-turns N]
@@ -22,7 +24,9 @@ from .agent import LEDGER, MODES, report_json, report_lines, run_task
 from .drafting import draft_json, draft_ledger, draft_lines
 from .llm import DEFAULT_MODEL, OllamaClient, check_ollama
 from .scenario import SCENARIOS
-from .scripted import CONTROLS, check_control, reference_client, reference_drafter, run_control
+from .scripted import (CONTROLS, TEAM_CONTROLS, check_control, check_team_control, reference_client,
+                       reference_drafter, reference_team_clients, run_control, run_team_control)
+from .team import ROLES, TEAMS, run_team, team_json, team_lines
 
 LEDGERS = ("given", "drafted")
 
@@ -51,6 +55,16 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--model", default=DEFAULT_MODEL)
     r.add_argument("--json", action="store_true")
     r.add_argument("--record", metavar="PATH", help="append the JSON report as one line")
+    t = sub.add_parser("team", help="planner, writer and reviewer, each handoff gated by its slice")
+    t.add_argument("--scenario", default="release_notes", choices=sorted(TEAMS))
+    t.add_argument("--mode", default=LEDGER, choices=MODES)
+    t.add_argument("--fake", action="store_true", help="scripted reference team, no Ollama")
+    t.add_argument("--control", choices=sorted(TEAM_CONTROLS), help="run one scripted team control")
+    t.add_argument("--max-rounds", type=int, default=3)
+    t.add_argument("--max-turns", type=int, default=16)
+    t.add_argument("--model", default=DEFAULT_MODEL)
+    t.add_argument("--json", action="store_true")
+    t.add_argument("--record", metavar="PATH", help="append the JSON report as one line")
     return p
 
 
@@ -76,7 +90,13 @@ def main(argv: list[str] | None = None) -> int:
             bad += bool(miss)
             print(f"{'OK ' if not miss else 'BAD'} {name} ({c.mode}): {c.note}"
                   + ("" if not miss else " | " + "; ".join(miss)))
-        print(f"{len(CONTROLS) - bad}/{len(CONTROLS)} controls as declared")
+        for name, c in TEAM_CONTROLS.items():
+            miss = check_team_control(name, run_team_control(name))
+            bad += bool(miss)
+            print(f"{'OK ' if not miss else 'BAD'} {name} (team, {c.mode}): {c.note}"
+                  + ("" if not miss else " | " + "; ".join(miss)))
+        n = len(CONTROLS) + len(TEAM_CONTROLS)
+        print(f"{n - bad}/{n} controls as declared")
         return 0 if not bad else 1
     if args.cmd == "draft":
         if args.fake:
@@ -95,6 +115,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.max_rounds < 1 or args.max_turns < 1:
         print("--max-rounds and --max-turns must be at least 1", file=sys.stderr)
         return 2
+    if args.cmd == "team":
+        return _team(args)
     if args.control:
         report = run_control(args.control)
     elif args.fake:
@@ -120,4 +142,28 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(report_json(report), indent=2, sort_keys=True))
     else:
         print("\n".join(report_lines(report)))
+    return 0 if report.passed else 1
+
+
+def _team(args) -> int:
+    if args.control:
+        report = run_team_control(args.control)
+    elif args.fake:
+        report = run_team(SCENARIOS[args.scenario], reference_team_clients(args.scenario), mode=args.mode,
+                          max_turns=args.max_turns, max_rounds=args.max_rounds, model="fake")
+    else:
+        ok, msg = check_ollama(args.model)
+        if not ok:
+            print(msg, file=sys.stderr)
+            return 4
+        report = run_team(SCENARIOS[args.scenario], {r: OllamaClient(args.model) for r in ROLES},
+                          mode=args.mode, max_turns=args.max_turns, max_rounds=args.max_rounds,
+                          model=args.model)
+    if args.record:
+        with open(args.record, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(team_json(report), sort_keys=True) + "\n")
+    if args.json:
+        print(json.dumps(team_json(report), indent=2, sort_keys=True))
+    else:
+        print("\n".join(team_lines(report)))
     return 0 if report.passed else 1

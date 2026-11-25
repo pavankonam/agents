@@ -23,6 +23,10 @@ python3 -m ledger_agent draft            # the model drafts its own ledger; cove
 python3 -m ledger_agent draft --fake     # scripted drafter, 7/7 coverage
 python3 -m ledger_agent run --ledger drafted          # draft first, then supervise with the draft
 python3 -m ledger_agent run --control drafted_gap_clobber   # a gap in the draft becomes a false accept
+python3 -m ledger_agent team             # planner, writer, reviewer through the model, ledger gates
+python3 -m ledger_agent team --mode prompt   # same team, every handoff taken at its word
+python3 -m ledger_agent team --fake      # scripted reference team
+python3 -m ledger_agent team --control team_clobber_ledger   # the reviewer gate catches what the writer slice does not
 python3 quiz/quiz_model.py --fake        # quiz the agent without Ollama
 python3 quiz/quiz_model.py               # quiz the agent through Ollama
 python3 -m pytest -q                     # tests, fake LLM only
@@ -32,4 +36,4 @@ python3 -m pytest -q                     # tests, fake LLM only
 
 ## Status
 
-Day 2 of 7: workspace, six check kinds, requirement ledger, `release_notes` scenario with 7 requirements, prompt and ledger supervisors, verdict with false accepts. Day 2 added model drafted ledgers: the model proposes requirements with checks, the host validates each one (refusing malformed, duplicate or escaping checks with the reason), keeps rules without a check as prompt only, and measures coverage of the hidden acceptance ledger; `run --ledger drafted` supervises with the draft while the verdict stays hidden, so a gap shows up as a false accept even in ledger mode. 14 controls, quiz_model 18 checks in `--fake`, 95 tests. Next: planner, writer and reviewer handoffs, each gated by its own slice of the ledger.
+Day 3 of 7: workspace, six check kinds, requirement ledger, `release_notes` scenario with 7 requirements, prompt and ledger supervisors, verdict with false accepts. Day 2 added model drafted ledgers (host validated proposals, prompt only rules kept visible, coverage of the hidden ledger). Day 3 added teams: a planner, a writer and a reviewer, each with its own conversation, over one workspace. Each handoff is gated by its own slice (planner P1 to P4 on PLAN.md, writer R1 to R6, reviewer R1 to R7), write scope is enforced per role, and the reviewer can only approve when its slice passes and only reject by naming a requirement whose check fails on the host. Prompt only teams approve broken work (`team_clobber_prompt`, `team_short_plan_prompt`); the same scripts under ledger gates pass. 23 controls, quiz_model 30 checks in `--fake`, 117 tests. Next: deterministic replay of recorded runs.

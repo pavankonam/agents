@@ -27,6 +27,13 @@ reported, not required: a gap in the draft is a finding about the model.
 requirement, and the drafted controls (full, repaired, gap, prompt only) run
 with the other controls.
 
+Day 3 adds teams (D18 to D23): planner, writer and reviewer over one
+workspace, each handoff gated by its own slice of the ledger. --fake runs the
+scripted reference team in both modes (both must pass) and every team control
+(at least two must be false accepts, all from prompt mode). Live mode runs the
+team through the model in both modes. In ledger mode the team must never be a
+false accept (required); whether it passes is reported. Prompt mode is reported.
+
 --record PATH appends one JSON report per run.
 
 Exit codes: 0 all pass, 1 some failed, 4 Ollama not ready.
@@ -45,14 +52,16 @@ from ledger_agent.agent import LEDGER, PROMPT, report_json, report_lines, run_ta
 from ledger_agent.drafting import draft_ledger, draft_lines  # noqa: E402
 from ledger_agent.llm import DEFAULT_MODEL, OllamaClient, check_ollama  # noqa: E402
 from ledger_agent.scenario import SCENARIOS  # noqa: E402
-from ledger_agent.scripted import (CONTROLS, check_control, reference_client,  # noqa: E402
-                                   reference_drafter, run_control)
+from ledger_agent.scripted import (CONTROLS, TEAM_CONTROLS, check_control,  # noqa: E402
+                                   check_team_control, reference_client, reference_drafter,
+                                   reference_team_clients, run_control, run_team_control)
+from ledger_agent.team import ROLES, TEAMS, run_team, team_json, team_lines  # noqa: E402
 
 
-def _record(path, report):
+def _record(path, report, to_json=report_json):
     if path:
         with open(path, "a", encoding="utf-8") as fh:
-            fh.write(json.dumps(report_json(report), sort_keys=True) + "\n")
+            fh.write(json.dumps(to_json(report), sort_keys=True) + "\n")
 
 
 def run_fake(record: str | None = None, verbose: bool = False) -> tuple[int, int]:
@@ -91,6 +100,30 @@ def run_fake(record: str | None = None, verbose: bool = False) -> tuple[int, int
               f"{len(d.covered) + len(d.missed)} hidden, rejected {len(d.rejected)}")
         if verbose or not ok:
             print("\n".join("    " + ln for ln in draft_lines(d)))
+    for name in TEAMS:
+        for mode in (LEDGER, PROMPT):
+            r = run_team(SCENARIOS[name], reference_team_clients(name), mode=mode, model="fake")
+            _record(record, r, team_json)
+            total += 1
+            passed += r.passed
+            print(f"{'PASS' if r.passed else 'FAIL'} reference team {name} mode={mode} end={r.end}")
+            if verbose or not r.passed:
+                print("\n".join("    " + ln for ln in team_lines(r)))
+    team_false = 0
+    for name, c in TEAM_CONTROLS.items():
+        r = run_team_control(name)
+        _record(record, r, team_json)
+        miss = check_team_control(name, r)
+        total += 1
+        passed += not miss
+        team_false += r.false_accept and c.mode == PROMPT
+        print(f"{'PASS' if not miss else 'FAIL'} team control {name} ({c.mode}): end={r.end} "
+              f"passed={r.passed} false_accept={r.false_accept} approvals_refused={r.approvals_refused} "
+              f"unfounded={r.unfounded}" + ("" if not miss else " | " + "; ".join(miss)))
+    total += 1
+    ok = team_false >= 2
+    passed += ok
+    print(f"{'PASS' if ok else 'FAIL'} prompt mode false accepts among team controls: {team_false} (need >= 2)")
     return passed, total
 
 
@@ -116,7 +149,21 @@ def run_live(model: str, record: str | None = None) -> tuple[int, int]:
         false_accepts += r.false_accept
         print(f"(drafted ledger run is reported, not required: coverage {d.coverage():.2f}, "
               f"false accept={r.false_accept})")
-    print(f"false accepts (prompt mode and drafted ledgers): {false_accepts}")
+        if name in TEAMS:
+            for mode in (LEDGER, PROMPT):
+                t = run_team(scenario, {role: OllamaClient(model) for role in ROLES}, mode=mode,
+                             model=model)
+                _record(record, t, team_json)
+                print("\n".join(team_lines(t)))
+                if mode == LEDGER:
+                    total += 1
+                    passed += not t.false_accept
+                    print(f"(team ledger mode must not false accept: {t.false_accept}; "
+                          f"passed={t.passed} is reported)")
+                else:
+                    false_accepts += t.false_accept
+                    print(f"(team prompt mode is reported, not required: false accept={t.false_accept})")
+    print(f"false accepts (prompt mode, drafted ledgers, prompt teams): {false_accepts}")
     return passed, total
 
 

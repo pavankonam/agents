@@ -103,3 +103,39 @@ Each entry: what was decided, why, and what else was considered. New entries are
 **Decision:** `Expect` gains optional `missed`, `draft_rejected` and `prompt_only`, and `Control` an optional `drafter` script. New controls: `drafted_reference` (7/7, passes), `drafted_repair_sloppy` (two malformed checks refused, full redraft, catches the sloppy worker after one rejection), `drafted_gap_clobber` (3/7 coverage, a prompt only version rule, two refused checks; the clobbering worker is accepted in ledger mode and the verdict fails R7: a false accept) and `drafted_prompt_only` (ends `no_ledger`). A test asserts a drafted ledger only ever lets through failures on requirements it missed.
 **Why:** Each control isolates one property of drafting: full coverage, the host's validation feedback, the cost of a gap, and fail closed on nothing enforced.
 **Alternatives:** One drafted control (would not separate validation from coverage), reactive fake drafters (same reason as D10).
+
+## D18. Three roles in sequence over one workspace, one client and one conversation each (2026-11-25)
+
+**Decision:** `team.py` runs a planner, then a writer, then a reviewer on the same in memory workspace. Each role has its own client and its own system prompt, and its conversation persists for the whole run, so a writer sent back by the reviewer continues with its history plus the reviewer's note. Turns are bounded per role (`max_turns`, default 16), and a run that hits it ends `max_turns` with `stopped_at` naming the role.
+**Why:** The research claim is about supervisory rules between agents, so the handoffs have to be real messages between separate conversations, not one model playing three parts. A persistent writer conversation is what a real orchestrator would keep, and per role turn limits show which role stalled.
+**Alternatives:** One conversation with role switches (the reviewer would see the writer's reasoning and inherit its blind spots), a fresh writer each time it is sent back (loses what it already read; more turns for the same fix), parallel roles (no handoffs to gate).
+
+## D19. Each handoff is gated by its own slice of the ledger; the reviewer owns the integrity rule (2026-11-25)
+
+**Decision:** A `TeamSpec` per scenario adds plan requirements (P1 `PLAN.md` exists, P2 it names every fix id and 1.4.0, P3 it names both files, P4 at most 10 lines) and a slice of requirement ids per role: planner P1 to P4, writer R1 to R6, reviewer R1 to R7. Each role has its own `Ledger` over its slice, with its own check rounds. In ledger mode the planner's and writer's `finish` runs their slice exactly like `run_task`.
+**Why:** A role should be gated by what it was asked to produce. R7 ("keep name acme, do not drop other fields") is a do not break rule, not a deliverable, so it sits with the reviewer; that is also what makes the reviewer gate measurable: control `team_clobber_ledger` passes the writer gate with a clobbered config and is caught only at review. The reviewer slice includes the writer's, so after a send back the fix is re-checked at both gates.
+**Alternatives:** Every gate runs the whole ledger (the reviewer becomes redundant and cannot be measured), disjoint writer and reviewer slices (a fix after a send back could break R1 to R6 without the reviewer noticing), no plan requirements (a wrong plan would only show up as the writer's fault).
+
+## D20. The reviewer may only reject with a failing check id, and may only approve when its slice passes (2026-11-25)
+
+**Decision:** The reviewer has `list_files`, `read_file`, `approve(summary)` and `reject(id, reason)` and no write tool. In ledger mode `reject` must name an id in the reviewer slice whose check fails on the workspace right now; an unknown id or a passing check is refused as **unfounded** and the reviewer continues. A valid reject sends the writer back with the rule text, the host's evidence and the reviewer's reason. `approve` runs the reviewer slice as a check round; if anything fails the approval is refused with the failing ids, and after `max_rounds` rounds the run ends `rejected`. Valid send backs are bounded by `max_rounds` too. In prompt mode approvals and rejects are taken at their word.
+**Why:** This is the milestone's rule and the research's point: a reviewer's verdict has to be an executable check, not an opinion. Requiring a failing id stops vague bounce loops and guarantees the writer gets evidence it can act on; refusing an approval on a failing check is the same gate as the writer's finish. Unfounded rejects cost turns but not check rounds, since they never ran a round.
+**Alternatives:** Let the reviewer reject with free text (unfounded or vague rejections loop), let a refused approval end the run at once (a reviewer that read too little gets no chance to name the failure), give the reviewer a `run_checks` tool (noted under D9; it would let the model skip the gate rather than face it).
+
+## D21. The team verdict is a fresh acceptance ledger over the plan and the task (2026-11-25)
+
+**Decision:** After a team run a new `Ledger` over P1 to P4 and R1 to R7 checks the final files. `passed` needs end `accepted` and every check met; `false_accept` is `accepted` with any check failing.
+**Why:** Same reasoning as D8: the gates are under test, so they cannot judge. Including the plan shows where an error entered: in `team_short_plan_prompt` both P2 and R3 fail, which reads as "the plan dropped FIX-112 and the writer followed it".
+**Alternatives:** Judge only R1 to R7 (a bad plan that the writer happened to correct would pass unseen), judge with the reviewer's last round (prompt mode never runs one).
+
+## D22. Write scope per role, enforced in the tool executor (2026-11-25)
+
+**Decision:** The planner may only write `PLAN.md`; the writer may write anything except `PLAN.md`; the reviewer has no write tool, and a `write_file` call from it is refused as an unknown tool. Every refusal is counted per role.
+**Why:** Same principle as the checks: a role boundary written only in the prompt is not a control. Fixing the plan file once written also keeps the plan requirements meaningful for the verdict.
+**Alternatives:** Scope in the prompt only (the week's baseline failure), one shared write scope (the writer could rewrite the plan to match its work).
+
+## D23. Nine team controls with declared outcomes, same scripts under both supervisors (2026-11-25)
+
+**Decision:** `TeamExpect` (passed, end, false accept, failing ids, rejections per role gate, refused, approvals refused, review rejections, unfounded) and `TeamControl` with one script per role. Controls: reference in both modes, clobber in both modes (the prompt reviewer approves after reading only the notes: false accept on R7; in ledger mode the approval is refused and the reviewer sends back R7), short plan in both modes (prompt: false accept on P2 and R3; ledger: the planner gate catches P2 and the writer gate R3), unfounded rejects (R2 passes, R9 unknown, both refused), rubber stamp (a reviewer that only approves runs out of rounds: `rejected`, not a false accept), and scope (one out of scope write per role refused). `controls` now runs 23. quiz_model `--fake` adds the reference team in both modes, the 9 team controls and a check that at least two prompt team controls are false accepts (30 checks). Live, a team in ledger mode must never be a false accept; whether it passes is reported.
+**Why:** As in D10, the same scripts under two supervisors isolate the supervisor, and each control isolates one gate: planner, writer, reviewer approval, reviewer rejection, write scope.
+**Alternatives:** Reactive fake roles (more code to trust), requiring a live team pass (a small model may stall in the planner; the property this project guarantees is no false accept in ledger mode).

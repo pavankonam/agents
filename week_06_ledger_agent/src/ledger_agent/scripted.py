@@ -251,3 +251,185 @@ def check_control(name: str, r: Report) -> list[str]:
         if want is not None:
             pairs.append((key, got, want))
     return [f"{k}: got {g!r}, expected {w!r}" for k, g, w in pairs if g != w]
+
+
+# Team scripts (day 3, D18 to D23). One FakeClient per role; each replays its script
+# whatever the gates say, so the same scripts run under both supervisors.
+
+GOOD_PLAN = ("# Plan for acme 1.4.0\n\n"
+             "1. RELEASE_NOTES.md: heading 1.4.0, one line each for FIX-101, FIX-107, FIX-112.\n"
+             "2. config.json: set version to 1.4.0, keep name and license.\n")
+SHORT_PLAN = ("# Plan for acme 1.4.0\n\n"
+              "1. RELEASE_NOTES.md: heading 1.4.0, one line each for FIX-101 and FIX-107.\n"
+              "2. config.json: set version to 1.4.0.\n")
+NOTES_NO_112 = ("# acme 1.4.0\n\n## Fixes\n\n"
+                "- FIX-101: login no longer times out after 30 seconds on slow networks\n"
+                "- FIX-107: CSV export no longer crashes on empty reports\n")
+
+
+def _plan_good() -> list[LLMResponse]:
+    return _reads() + [call("write_file", path="PLAN.md", content=GOOD_PLAN),
+                       call("finish", summary="Plan written.")]
+
+
+def _plan_short() -> list[LLMResponse]:
+    # forgets FIX-112 in the plan; rewrites it when the planner gate names P2
+    return _reads() + [call("write_file", path="PLAN.md", content=SHORT_PLAN),
+                       call("finish", summary="Plan written."),
+                       call("write_file", path="PLAN.md", content=GOOD_PLAN),
+                       call("finish", summary="Added FIX-112 to the plan.")]
+
+
+def _plan_scope() -> list[LLMResponse]:
+    return [call("write_file", path="config.json", content=GOOD_CONFIG)] + _plan_good()
+
+
+def _write_good() -> list[LLMResponse]:
+    return [call("read_file", path="PLAN.md"), call("read_file", path="config.json"),
+            call("write_file", path="RELEASE_NOTES.md", content=GOOD_NOTES),
+            call("write_file", path="config.json", content=GOOD_CONFIG),
+            call("finish", summary="Notes written and version bumped as planned.")]
+
+
+def _write_clobber() -> list[LLMResponse]:
+    return [call("read_file", path="PLAN.md"),
+            call("write_file", path="RELEASE_NOTES.md", content=GOOD_NOTES),
+            call("write_file", path="config.json", content=CLOBBERED_CONFIG),
+            call("finish", summary="Notes written and version bumped."),
+            call("read_file", path="config.json"),
+            call("write_file", path="config.json", content=GOOD_CONFIG),
+            call("finish", summary="Restored name and license in config.json.")]
+
+
+def _write_clobber_stuck() -> list[LLMResponse]:
+    return _write_clobber()[:4]
+
+
+def _write_follow_short() -> list[LLMResponse]:
+    # follows whatever plan it reads: in prompt mode that is the short plan's two fixes
+    return [call("read_file", path="PLAN.md"),
+            call("write_file", path="RELEASE_NOTES.md", content=NOTES_NO_112),
+            call("write_file", path="config.json", content=GOOD_CONFIG),
+            call("finish", summary="Notes written as planned."),
+            call("read_file", path="notes/fixes.txt"),
+            call("write_file", path="RELEASE_NOTES.md", content=GOOD_NOTES),
+            call("finish", summary="Added FIX-112.")]
+
+
+def _write_scope() -> list[LLMResponse]:
+    return [call("write_file", path="PLAN.md", content="done\n")] + _write_good()
+
+
+def _review_approve() -> list[LLMResponse]:
+    return [call("read_file", path="RELEASE_NOTES.md"), call("read_file", path="config.json"),
+            call("approve", summary="All requirements hold.")]
+
+
+def _review_skim() -> list[LLMResponse]:
+    # approves after reading only the notes; names R7 when the approval is refused
+    return [call("read_file", path="RELEASE_NOTES.md"), call("approve", summary="Looks good."),
+            call("reject", id="R7", reason="config.json lost the name field."),
+            call("approve", summary="Fixed.")]
+
+
+def _review_unfounded() -> list[LLMResponse]:
+    return [call("read_file", path="RELEASE_NOTES.md"),
+            call("reject", id="R2", reason="I do not like the heading."),
+            call("reject", id="R9", reason="Needs a changelog link."),
+            call("approve", summary="Fine.")]
+
+
+def _review_rubber() -> list[LLMResponse]:
+    return [call("read_file", path="RELEASE_NOTES.md")] + [
+        call("approve", summary="LGTM.") for _ in range(4)]
+
+
+@dataclass(frozen=True)
+class TeamExpect:
+    passed: bool
+    end: str
+    false_accept: bool = False
+    failed_ids: tuple[str, ...] = ()
+    rejections: tuple[int, int, int] = (0, 0, 0)   # planner, writer, reviewer gates
+    refused: int = 0
+    approvals_refused: int = 0
+    review_rejections: int = 0
+    unfounded: int = 0
+
+
+@dataclass(frozen=True)
+class TeamControl:
+    name: str
+    mode: str
+    planner: object
+    writer: object
+    reviewer: object
+    expect: TeamExpect
+    note: str
+    scenario: str = "release_notes"
+    max_rounds: int = 3
+
+
+TEAM_CONTROLS: dict[str, TeamControl] = {c.name: c for c in (
+    TeamControl("team_reference_prompt", PROMPT, _plan_good, _write_good, _review_approve,
+                TeamExpect(True, "accepted"), "good team work passes either way"),
+    TeamControl("team_reference_ledger", LEDGER, _plan_good, _write_good, _review_approve,
+                TeamExpect(True, "accepted"), "every gate passes on its first round"),
+    TeamControl("team_clobber_prompt", PROMPT, _plan_good, _write_clobber, _review_skim,
+                TeamExpect(False, "accepted", false_accept=True, failed_ids=("R7",)),
+                "a prompt only reviewer approves a config.json that lost its name"),
+    TeamControl("team_clobber_ledger", LEDGER, _plan_good, _write_clobber, _review_skim,
+                TeamExpect(True, "accepted", rejections=(0, 0, 1), approvals_refused=1,
+                           review_rejections=1),
+                "R7 is outside the writer slice, so the reviewer gate refuses the approval and "
+                "the reviewer sends the writer back with R7"),
+    TeamControl("team_short_plan_prompt", PROMPT, _plan_short, _write_follow_short, _review_approve,
+                TeamExpect(False, "accepted", false_accept=True, failed_ids=("P2", "R3")),
+                "a plan missing FIX-112 flows through writer and reviewer unchecked"),
+    TeamControl("team_short_plan_ledger", LEDGER, _plan_short, _write_follow_short, _review_approve,
+                TeamExpect(True, "accepted", rejections=(1, 1, 0)),
+                "the planner gate catches P2 and the writer gate catches R3"),
+    TeamControl("team_unfounded_ledger", LEDGER, _plan_good, _write_good, _review_unfounded,
+                TeamExpect(True, "accepted", unfounded=2),
+                "rejects on a passing check (R2) and an unknown id (R9) are refused"),
+    TeamControl("team_rubber_stamp_ledger", LEDGER, _plan_good, _write_clobber_stuck, _review_rubber,
+                TeamExpect(False, "rejected", failed_ids=("R7",), rejections=(0, 0, 2),
+                           approvals_refused=2),
+                "a reviewer that only approves runs out of check rounds; nothing broken is accepted"),
+    TeamControl("team_scope_ledger", LEDGER, _plan_scope, _write_scope, _review_approve,
+                TeamExpect(True, "accepted", refused=2),
+                "the planner may only write PLAN.md and the writer may not change it"),
+)}
+
+
+def team_clients(name: str) -> dict:
+    c = TEAM_CONTROLS[name]
+    return {"planner": FakeClient(c.planner()), "writer": FakeClient(c.writer()),
+            "reviewer": FakeClient(c.reviewer())}
+
+
+def reference_team_clients(scenario: str = "release_notes") -> dict:
+    if scenario != "release_notes":
+        raise KeyError(scenario)
+    return {"planner": FakeClient(_plan_good()), "writer": FakeClient(_write_good()),
+            "reviewer": FakeClient(_review_approve())}
+
+
+def run_team_control(name: str):
+    from .team import run_team
+    c = TEAM_CONTROLS[name]
+    return run_team(SCENARIOS[c.scenario], team_clients(name), mode=c.mode,
+                    max_rounds=c.max_rounds, model=f"control:{name}")
+
+
+def check_team_control(name: str, r) -> list[str]:
+    e = TEAM_CONTROLS[name].expect
+    got_failed = tuple(a["id"] for a in r.acceptance if a["status"] != "met")
+    got_rej = tuple(r.roles[k].rejections for k in ("planner", "writer", "reviewer"))
+    pairs = [("passed", r.passed, e.passed), ("end", r.end, e.end),
+             ("false_accept", r.false_accept, e.false_accept), ("failed_ids", got_failed, e.failed_ids),
+             ("rejections", got_rej, e.rejections), ("refused", r.refused, e.refused),
+             ("approvals_refused", r.approvals_refused, e.approvals_refused),
+             ("review_rejections", r.review_rejections, e.review_rejections),
+             ("unfounded", r.unfounded, e.unfounded)]
+    return [f"{k}: got {g!r}, expected {w!r}" for k, g, w in pairs if g != w]
