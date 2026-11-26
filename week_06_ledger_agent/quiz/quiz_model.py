@@ -34,6 +34,13 @@ scripted reference team in both modes (both must pass) and every team control
 team through the model in both modes. In ledger mode the team must never be a
 false accept (required); whether it passes is reported. Prompt mode is reported.
 
+Day 4 adds deterministic replay (D24 to D28). --fake records the reference
+and every control and replays each recording without a model (all must be
+identical), then replays the reference against a tightened R5 check (must
+diverge at step 6, the finish) and against a changed notes/fixes.txt (must
+diverge at step 2, the read). Live mode records the ledger mode run and
+replays it: the host side must reproduce it exactly (required).
+
 --record PATH appends one JSON report per run.
 
 Exit codes: 0 all pass, 1 some failed, 4 Ollama not ready.
@@ -55,6 +62,7 @@ from ledger_agent.scenario import SCENARIOS  # noqa: E402
 from ledger_agent.scripted import (CONTROLS, TEAM_CONTROLS, check_control,  # noqa: E402
                                    check_team_control, reference_client, reference_drafter,
                                    reference_team_clients, run_control, run_team_control)
+from ledger_agent.replay import recording, replay, with_check, with_file  # noqa: E402
 from ledger_agent.team import ROLES, TEAMS, run_team, team_json, team_lines  # noqa: E402
 
 
@@ -124,6 +132,40 @@ def run_fake(record: str | None = None, verbose: bool = False) -> tuple[int, int
     ok = team_false >= 2
     passed += ok
     print(f"{'PASS' if ok else 'FAIL'} prompt mode false accepts among team controls: {team_false} (need >= 2)")
+    p, t = _replay_checks()
+    return passed + p, total + t
+
+
+def _replay_checks() -> tuple[int, int]:
+    passed = total = 0
+    bad = []
+    for name in SCENARIOS:
+        r = run_task(SCENARIOS[name], reference_client(name), mode=LEDGER, model="fake")
+        res = replay(recording(r, SCENARIOS[name], 16, 3))
+        if not res.identical:
+            bad.append(f"reference {name}: {res.divergence.line() if res.divergence else res.files_differ}")
+    for name, c in CONTROLS.items():
+        res = replay(recording(run_control(name), SCENARIOS[c.scenario], 16, c.max_rounds))
+        if not res.identical:
+            bad.append(f"{name}: {res.divergence.line() if res.divergence else res.files_differ}")
+    n = len(SCENARIOS) + len(CONTROLS)
+    total += 1
+    passed += not bad
+    print(f"{'PASS' if not bad else 'FAIL'} replay: {n - len(bad)}/{n} recordings replay identically"
+          + ("" if not bad else " | " + "; ".join(bad)))
+    sc = SCENARIOS["release_notes"]
+    lines = recording(run_task(sc, reference_client("release_notes"), mode=LEDGER, model="fake"), sc, 16, 3)
+    tight = with_check(sc, "R5", {"kind": "max_lines", "path": "RELEASE_NOTES.md", "value": 3})
+    for label, res, want in (
+            ("tightened R5 check", replay(lines, scenario=tight), "step 6"),
+            ("changed notes/fixes.txt", replay(lines, scenario=with_file(sc, "notes/fixes.txt", "FIX-101 only\n")),
+             "step 2")):
+        d = res.divergence
+        ok = d is not None and d.where == want
+        total += 1
+        passed += ok
+        print(f"{'PASS' if ok else 'FAIL'} replay with {label} diverges at {want}: "
+              + (d.line() if d else "no divergence"))
     return passed, total
 
 
@@ -138,6 +180,11 @@ def run_live(model: str, record: str | None = None) -> tuple[int, int]:
             if mode == LEDGER:
                 total += 1
                 passed += r.passed
+                res = replay(recording(r, scenario, 16, 3))
+                total += 1
+                passed += res.identical
+                print(f"{'PASS' if res.identical else 'FAIL'} replay of the live ledger run without the model: "
+                      + (res.divergence.line() if res.divergence else "identical"))
             else:
                 false_accepts += r.false_accept
                 print(f"(prompt mode is reported, not required: false accept={r.false_accept})")

@@ -1,4 +1,4 @@
-"""Command line: list, check, controls, draft, run.
+"""Command line: list, check, controls, draft, run, team, replay.
 
     python3 -m ledger_agent list
     python3 -m ledger_agent check [--model M]
@@ -8,8 +8,12 @@
     python3 -m ledger_agent draft [--scenario S] [--fake] [--model M] [--json]
     python3 -m ledger_agent run [--scenario S] [--mode ledger|prompt] [--ledger given|drafted]
                                 [--fake | --control NAME] [--max-rounds N] [--max-turns N]
-                                [--model M] [--json] [--record PATH]
+                                [--model M] [--json] [--record PATH] [--save PATH]
+    python3 -m ledger_agent replay PATH [--max-turns N] [--max-rounds N] [--json]
 
+`run --save PATH` writes a replayable recording (JSONL, day 4). `replay` re-runs
+it without a model and exits 0 when every event, the end state and the final
+files match, 1 at the first divergence, 2 when the file is not a recording.
 `draft` exits 0 when the drafted ledger covers every hidden requirement and 1
 otherwise. Exit codes: 0 pass, 1 fail, 2 usage error, 4 Ollama not ready.
 """
@@ -19,9 +23,11 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from pathlib import Path
 
 from .agent import LEDGER, MODES, report_json, report_lines, run_task
 from .drafting import draft_json, draft_ledger, draft_lines
+from .replay import RecordingError, load_recording, recording, replay, replay_json, replay_lines, write_recording
 from .llm import DEFAULT_MODEL, OllamaClient, check_ollama
 from .scenario import SCENARIOS
 from .scripted import (CONTROLS, TEAM_CONTROLS, check_control, check_team_control, reference_client,
@@ -55,6 +61,7 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--model", default=DEFAULT_MODEL)
     r.add_argument("--json", action="store_true")
     r.add_argument("--record", metavar="PATH", help="append the JSON report as one line")
+    r.add_argument("--save", metavar="PATH", help="write a replayable recording of the run (JSONL)")
     t = sub.add_parser("team", help="planner, writer and reviewer, each handoff gated by its slice")
     t.add_argument("--scenario", default="release_notes", choices=sorted(TEAMS))
     t.add_argument("--mode", default=LEDGER, choices=MODES)
@@ -65,6 +72,11 @@ def build_parser() -> argparse.ArgumentParser:
     t.add_argument("--model", default=DEFAULT_MODEL)
     t.add_argument("--json", action="store_true")
     t.add_argument("--record", metavar="PATH", help="append the JSON report as one line")
+    rp = sub.add_parser("replay", help="re-run a recording without a model and compare")
+    rp.add_argument("path")
+    rp.add_argument("--max-turns", type=int, help="override the recorded turn limit")
+    rp.add_argument("--max-rounds", type=int, help="override the recorded check round limit")
+    rp.add_argument("--json", action="store_true")
     return p
 
 
@@ -112,13 +124,17 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print("\n".join(draft_lines(draft)))
         return 0 if not draft.missed else 1
+    if args.cmd == "replay":
+        return _replay(args)
     if args.max_rounds < 1 or args.max_turns < 1:
         print("--max-rounds and --max-turns must be at least 1", file=sys.stderr)
         return 2
     if args.cmd == "team":
         return _team(args)
+    max_turns, max_rounds = args.max_turns, args.max_rounds
     if args.control:
         report = run_control(args.control)
+        max_turns, max_rounds = 16, CONTROLS[args.control].max_rounds
     elif args.fake:
         draft = (draft_ledger(SCENARIOS[args.scenario], reference_drafter(args.scenario))
                  if args.ledger == "drafted" else None)
@@ -138,6 +154,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.record:
         with open(args.record, "a", encoding="utf-8") as fh:
             fh.write(json.dumps(report_json(report), sort_keys=True) + "\n")
+    if args.save:
+        scenario = SCENARIOS[CONTROLS[args.control].scenario if args.control else args.scenario]
+        write_recording(args.save, recording(report, scenario, max_turns, max_rounds))
     if args.json:
         print(json.dumps(report_json(report), indent=2, sort_keys=True))
     else:
@@ -167,3 +186,25 @@ def _team(args) -> int:
     else:
         print("\n".join(team_lines(report)))
     return 0 if report.passed else 1
+
+
+def _replay(args) -> int:
+    for key in ("max_turns", "max_rounds"):
+        v = getattr(args, key)
+        if v is not None and v < 1:
+            print(f"--{key.replace('_', '-')} must be at least 1", file=sys.stderr)
+            return 2
+    if not Path(args.path).is_file():
+        print(f"no such recording: {args.path}", file=sys.stderr)
+        return 2
+    try:
+        lines = load_recording(args.path)
+    except RecordingError as exc:
+        print(f"not a replayable recording: {exc}", file=sys.stderr)
+        return 2
+    result = replay(lines, max_turns=args.max_turns, max_rounds=args.max_rounds)
+    if args.json:
+        print(json.dumps(replay_json(result), indent=2, sort_keys=True))
+    else:
+        print("\n".join(replay_lines(result)))
+    return 0 if result.identical else 1

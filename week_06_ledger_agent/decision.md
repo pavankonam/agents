@@ -139,3 +139,33 @@ Each entry: what was decided, why, and what else was considered. New entries are
 **Decision:** `TeamExpect` (passed, end, false accept, failing ids, rejections per role gate, refused, approvals refused, review rejections, unfounded) and `TeamControl` with one script per role. Controls: reference in both modes, clobber in both modes (the prompt reviewer approves after reading only the notes: false accept on R7; in ledger mode the approval is refused and the reviewer sends back R7), short plan in both modes (prompt: false accept on P2 and R3; ledger: the planner gate catches P2 and the writer gate R3), unfounded rejects (R2 passes, R9 unknown, both refused), rubber stamp (a reviewer that only approves runs out of rounds: `rejected`, not a false accept), and scope (one out of scope write per role refused). `controls` now runs 23. quiz_model `--fake` adds the reference team in both modes, the 9 team controls and a check that at least two prompt team controls are false accepts (30 checks). Live, a team in ledger mode must never be a false accept; whether it passes is reported.
 **Why:** As in D10, the same scripts under two supervisors isolate the supervisor, and each control isolates one gate: planner, writer, reviewer approval, reviewer rejection, write scope.
 **Alternatives:** Reactive fake roles (more code to trust), requiring a live team pass (a small model may stall in the planner; the property this project guarantees is no false accept in ledger mode).
+
+## D24. Runs record an event log as they happen; replay compares event by event (2026-11-26)
+
+**Decision:** `run_task` appends to `Report.events` while it runs: a `model` event per turn (turn, prompt digest, content, calls), a `tool` event per step (name, args, result as the model saw it), a `round` event after any finish that ran a check round (round number and every requirement's status), and one `end` event (end, turns, steps, rounds, rejections, refused, writes). A recording (`replay.recording`) is a header line, these events, and a final line with the end state and the full final files. Replay compares the recorded and replayed events in order and stops at the first difference, naming the event index, the turn or step and the first field that differs.
+**Why:** The milestone asks for the first differing step, not just "something changed". Recording the tool result exactly as the model saw it means a changed workspace shows up at the read that saw it, and recording the round statuses means a changed check shows up at the finish that ran it, before any knock on effect.
+**Alternatives:** Reuse the human `trace` lines (clipped to 60 chars, so real differences can hide), record only the final files (says that something changed, not where), record full message lists every turn (large and redundant; the digest in D25 covers it).
+
+## D25. A prompt digest per turn instead of the full prompt (2026-11-26)
+
+**Decision:** Each `model` event carries the first 16 hex characters of sha256 over the messages sent that turn (JSON, sorted keys).
+**Why:** It catches changes that touch no tool result: a reworded brief or system prompt makes turn 1 diverge on `prompt`. Sixteen hex characters are enough to tell versions apart and keep each line short.
+**Alternatives:** No prompt check (a prompt change would replay "identically" because the recorded replies are replayed regardless), the full message list (every turn repeats the whole conversation).
+
+## D26. The replay client never raises when it runs out (2026-11-26)
+
+**Decision:** `ReplayClient` returns the recorded replies in order; past the end it returns an empty reply marked `(replay: no recorded reply for this turn)`. The worker loop nudges it like any empty turn and the run ends by its own limits.
+**Why:** The replayed events must exist up to and past the divergence so the comparison can name the first one. An exception would throw away the partial run. The cost is that a diverged run may spin up to max_turns of empty turns, which is cheap without a model.
+**Alternatives:** Raise and compare the partial events (needs run_task to expose partial state on error), stop at the first divergence live (couples replay into the agent loop).
+
+## D27. A given ledger replays against today's scenario; a drafted ledger replays from the recording (2026-11-26)
+
+**Decision:** The header stores the supervisor's requirements with their checks and a digest of each starting file. For a given ledger, replay uses the current scenario (requirements and files) so a changed check or file shows up as a divergence, and the header is only compared to print notes such as `requirement R5 differs from the recording`. For a drafted ledger no drafter runs on replay; the requirements are rebuilt from the header with `make_check`. Limits come from the header unless overridden (`--max-turns`, `--max-rounds`), and an override is noted.
+**Why:** The point of replay is to catch what a code or scenario change does to a known run, so the current scenario must be the thing under test. A drafted ledger came from a model, so it is part of the recording, like the worker's replies.
+**Alternatives:** Always replay from the recorded requirements (a changed check would never diverge), re-run the drafter (needs a model, breaks "without a model").
+
+## D28. Replay results and exit codes (2026-11-26)
+
+**Decision:** `ReplayResult` is identical only when every event matches, the final passed, false accept and end match, and every final file matches. Event mismatches are reported first; a file that nothing read or wrote (for example README.md) is caught by the final file comparison. For string fields the divergence line starts 20 characters before the first differing character, so two long rejection messages that differ only at the end are readable. `run --save PATH` writes a recording; `replay PATH [--json]` exits 0 identical, 1 diverged, 2 missing file or not a recording (bad JSON, no header, unknown format version, scenario or mode, no final line). quiz_model `--fake` replays the reference and all 14 controls (must be identical), and replays the reference against a tightened R5 (must diverge at step 6) and a changed notes/fixes.txt (must diverge at step 2): 33 checks. Live, the ledger mode run is recorded and replayed and must be identical.
+**Why:** The same 0/1/2 convention as the other commands. Requiring live replay to be identical checks that the host side is deterministic, which the whole ledger argument depends on.
+**Alternatives:** Replay team runs today too (left for later: three conversations interleave, and the single worker loop is what days 5 and 6 build on), fuzzy matching of results (would hide the very changes replay exists to find).

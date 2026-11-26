@@ -21,6 +21,7 @@ with no enforced check, since an empty ledger would accept anything (D16).
 
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import dataclass, field
 from typing import Any
@@ -87,12 +88,19 @@ class Report:
     trace: list[str] = field(default_factory=list)
     files: dict[str, str] = field(default_factory=dict)
     draft: dict | None = None
+    events: list[dict] = field(default_factory=list)   # day 4 (D24): the replayable run log
 
 
 def _short(value: Any, n: int = 60) -> str:
     s = value if isinstance(value, str) else json.dumps(value, sort_keys=True)
     s = s.replace("\n", "\\n")
     return s if len(s) <= n else s[: n - 3] + "..."
+
+
+def prompt_digest(messages: list[dict]) -> str:
+    """Short sha256 of what the model was sent at one turn (D25)."""
+    blob = json.dumps(messages, sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:16]
 
 
 def _do_tool(call: ToolCall, ws: Workspace, report: Report) -> str:
@@ -143,7 +151,11 @@ def run_task(scenario: Scenario, client: LLMClient, mode: str = LEDGER, max_turn
             report.end = "max_turns"
             break
         report.turns += 1
+        digest = prompt_digest(messages)
         resp: LLMResponse = client.chat(messages, TOOLS)
+        report.events.append({"t": "model", "turn": report.turns, "prompt": digest,
+                              "content": resp.content,
+                              "calls": [{"name": c.name, "args": c.arguments} for c in resp.tool_calls]})
         messages.append({"role": "assistant", "content": resp.content,
                          "tool_calls": [{"function": {"name": c.name, "arguments": c.arguments}}
                                         for c in resp.tool_calls]})
@@ -153,11 +165,17 @@ def run_task(scenario: Scenario, client: LLMClient, mode: str = LEDGER, max_turn
             continue
         for call in resp.tool_calls:
             report.steps += 1
+            rounds_before = supervisor.rounds
             if call.name == "finish":
                 summary = str((call.arguments or {}).get("summary", ""))
                 reply = _handoff(summary, ws, supervisor, report, mode, max_rounds)
             else:
                 reply = _do_tool(call, ws, report)
+            report.events.append({"t": "tool", "step": report.steps, "name": call.name,
+                                  "args": call.arguments, "result": reply})
+            if supervisor.rounds != rounds_before:
+                report.events.append({"t": "round", "step": report.steps, "round": supervisor.rounds,
+                                      "status": {rid: e.status for rid, e in supervisor.entries.items()}})
             report.trace.append(f"{report.steps:>2} {call.name}({_short(call.arguments)}) -> {_short(reply)}")
             messages.append({"role": "tool", "content": reply})
             if report.end:
@@ -170,6 +188,9 @@ def run_task(scenario: Scenario, client: LLMClient, mode: str = LEDGER, max_turn
     report.passed = report.end == "accepted" and acceptance.all_met()
     report.false_accept = report.end == "accepted" and not acceptance.all_met()
     report.files = dict(ws.files)
+    report.events.append({"t": "end", "end": report.end, "turns": report.turns, "steps": report.steps,
+                          "rounds": report.rounds, "rejections": report.rejections,
+                          "refused": report.refused, "writes": report.writes})
     return report
 
 

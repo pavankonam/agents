@@ -72,3 +72,27 @@ flowchart TD
 ```
 
 7. **Teams (day 3):** `run_team` runs a planner, a writer and a reviewer, each with its own model conversation, over one workspace. Each handoff is gated by the role's own slice: the planner's by the plan requirements P1 to P4, the writer's by R1 to R6, the reviewer's by R1 to R7 (the reviewer owns R7, the do not break rule). The planner may only write `PLAN.md`, the writer may not change it, and the reviewer cannot write at all. The reviewer approves only when its slice passes on the host, and may only reject by naming an id whose check fails right now; anything else is refused as unfounded. A valid reject sends the writer back with the host's evidence. In prompt mode every handoff, approval and rejection is taken at its word, which is how `team_clobber_prompt` and `team_short_plan_prompt` end as false accepts. The verdict checks P1 to P4 and R1 to R7 on the final files.
+
+## Deterministic replay (day 4)
+
+```mermaid
+flowchart TD
+    R[run --save PATH] --> H[Header: scenario, mode, ledger, limits,<br/>supervisor requirements with checks, starting file digests]
+    R --> E[Events in order: model turn with prompt digest,<br/>tool step with exact result, check round statuses, end]
+    R --> F[Final: end, passed, false accept, final files]
+    H --> RP[replay PATH]
+    E --> RC[ReplayClient: recorded replies in order,<br/>empty marked reply when exhausted]
+    RP --> SC{Ledger}
+    SC -- given --> CUR[Current scenario: requirements and files]
+    SC -- drafted --> REC[Requirements rebuilt from the header]
+    CUR --> RT[run_task again: workspace, tools, checks, supervisor run for real]
+    REC --> RT
+    RC --> RT
+    RT --> CMP{Compare events in order}
+    CMP -- first difference --> DIV[DIVERGED: event index, turn or step, field, recorded vs replayed]
+    CMP -- all equal --> FIN{End state and final files equal?}
+    FIN -- no --> DIV
+    FIN -- yes --> ID[IDENTICAL]
+```
+
+8. **Replay (day 4):** `run_task` logs events as it goes (D24). `run --save` writes them with a header and the final files as JSONL. `replay` feeds the recorded model replies back through `ReplayClient` and runs the same worker loop, so tools and checks run again on the host. A tightened check diverges at the finish step that ran it (the result becomes a rejection), a changed starting file diverges at the first read of it, a changed prompt at the next turn's digest, a lower turn limit where the recording had another turn, and a file nobody touched at the final files. Header differences are printed as notes. Exit 0 identical, 1 diverged, 2 not a recording.

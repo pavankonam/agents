@@ -61,3 +61,23 @@ Answer: Approvals 1 and 2 are refused (approvals refused 2, reviewer gate reject
 Verified: `run_team_control('team_rubber_stamp_ledger')` gave `reviewer rejected False ['R7'] 4`, and the CLI showed `rounds 3, rejections 2` and three `Approval refused` lines. **PASS**
 
 Day 3 result: 4/4 PASS.
+
+## Day 4 (2026-11-26)
+
+**Q13. What does the recording of the reference run in ledger mode contain, line by line?**
+Answer: 16 lines: the header, then 6 `model` events and 6 `tool` events interleaved (one tool call per turn), one `round` event right after the finish at step 6 (round 1, all 7 met), the `end` event (accepted, 6 turns, 6 steps, 1 round), and the `final` line with the files. Prompt mode records no `round` event because no check runs.
+Verified: `len(recording(...))` printed 16; `test_recording_shape_header_events_final` and `test_prompt_mode_records_no_round` pass. **PASS**
+
+**Q14. Replay the reference against R5 tightened to at most 3 lines. Where does it diverge, and how does the replayed run end?**
+Answer: At event 11, step 6 (the finish), field `result`: recorded `handoff accepted: all 7 requirement checks passed`, replayed `Handoff rejected (check round 1)...`. There is a note `requirement R5 differs from the recording`. The recording has no more replies, so the replay client returns empty turns that get nudged until max_turns: end `max_turns` after 16 turns, 6 steps, 1 round, not a false accept.
+Verified: quiz_model printed `first divergence at event 11 (step 6), result`; the manual replay printed `end=max_turns passed=False false_accept=False turns 16, steps 6, rounds 1`. **PASS**
+
+**Q15. README.md is changed in the scenario, and the reference never reads it. Does the replay catch it, and where?**
+Answer: Yes, but not in the events: all 14 events match (list_files only lists names). It diverges at `final`, field `files[README.md]`, and `files_differ` is `['README.md']`, with a note that the starting file differs.
+Verified: replay printed `14 event(s) matched` and `first divergence at event 14 (final), files[README.md]`; `test_unread_file_change_is_caught_by_the_final_files` passes. **PASS**
+
+**Q16. `replay` of a saved `sloppy_ledger` run with `--max-rounds 1`: exit code, divergence, and why do the two strings look alike?**
+Answer: Exit 1. It diverges at event 9, step 5 (the first finish), field `result`: both are the round 1 rejection listing R3, R4 and R6, but the replayed one ends with `No check rounds left (1).` and the run ends `rejected` after 5 turns. The divergence line starts 20 characters before the first differing character (from char 421) so the difference is visible (D28).
+Verified: CLI printed `first divergence at event 9 (step 5), result (from char 421): recorded '...dy met stay checked.' vs replayed '...dy met stay checked.\nNo check rounds left (1).'` and exit 1; `test_lower_round_limit_changes_the_rejection_message` passes. **PASS**
+
+Day 4 result: 4/4 PASS.

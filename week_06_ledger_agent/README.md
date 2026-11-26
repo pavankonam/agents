@@ -27,6 +27,9 @@ python3 -m ledger_agent team             # planner, writer, reviewer through the
 python3 -m ledger_agent team --mode prompt   # same team, every handoff taken at its word
 python3 -m ledger_agent team --fake      # scripted reference team
 python3 -m ledger_agent team --control team_clobber_ledger   # the reviewer gate catches what the writer slice does not
+python3 -m ledger_agent run --control sloppy_ledger --save run.jsonl   # record a replayable run
+python3 -m ledger_agent replay run.jsonl                 # re-run without a model: IDENTICAL, exit 0
+python3 -m ledger_agent replay run.jsonl --max-rounds 1  # DIVERGED at step 5, exit 1
 python3 quiz/quiz_model.py --fake        # quiz the agent without Ollama
 python3 quiz/quiz_model.py               # quiz the agent through Ollama
 python3 -m pytest -q                     # tests, fake LLM only
@@ -36,4 +39,4 @@ python3 -m pytest -q                     # tests, fake LLM only
 
 ## Status
 
-Day 3 of 7: workspace, six check kinds, requirement ledger, `release_notes` scenario with 7 requirements, prompt and ledger supervisors, verdict with false accepts. Day 2 added model drafted ledgers (host validated proposals, prompt only rules kept visible, coverage of the hidden ledger). Day 3 added teams: a planner, a writer and a reviewer, each with its own conversation, over one workspace. Each handoff is gated by its own slice (planner P1 to P4 on PLAN.md, writer R1 to R6, reviewer R1 to R7), write scope is enforced per role, and the reviewer can only approve when its slice passes and only reject by naming a requirement whose check fails on the host. Prompt only teams approve broken work (`team_clobber_prompt`, `team_short_plan_prompt`); the same scripts under ledger gates pass. 23 controls, quiz_model 30 checks in `--fake`, 117 tests. Next: deterministic replay of recorded runs.
+Day 4 of 7: workspace, six check kinds, requirement ledger, `release_notes` scenario with 7 requirements, prompt and ledger supervisors, verdict with false accepts. Day 2 added model drafted ledgers (host validated proposals, prompt only rules kept visible, coverage of the hidden ledger). Day 3 added teams: a planner, a writer and a reviewer, each handoff gated by its own ledger slice, with a reviewer that can only reject by naming a failing check. Day 4 added deterministic replay: `run --save` records the run (model replies with a prompt digest per turn, exact tool results, check round statuses, end, final files) and `replay` re-runs it without a model, naming the first differing event when a check, a starting file, the prompt or a limit changed. All 14 single worker controls replay identically. 23 controls, quiz_model 33 checks in `--fake`, 146 tests. Next: two more scenarios and a grading rubric.
