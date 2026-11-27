@@ -10,12 +10,15 @@
                                 [--fake | --control NAME] [--max-rounds N] [--max-turns N]
                                 [--model M] [--json] [--record PATH] [--save PATH]
     python3 -m ledger_agent replay PATH [--max-turns N] [--max-rounds N] [--json]
+    python3 -m ledger_agent grade [--scenario S] [--json]
 
 `run --save PATH` writes a replayable recording (JSONL, day 4). `replay` re-runs
 it without a model and exits 0 when every event, the end state and the final
 files match, 1 at the first divergence, 2 when the file is not a recording.
 `draft` exits 0 when the drafted ledger covers every hidden requirement and 1
-otherwise. Exit codes: 0 pass, 1 fail, 2 usage error, 4 Ollama not ready.
+otherwise. `grade` (day 5) runs each scenario's scripted reference in both modes
+and every control, and prints one rubric row per run; it exits 1 if any ledger
+mode run on a given ledger is a false accept. Exit codes: 0 pass, 1 fail, 2 usage error, 4 Ollama not ready.
 """
 
 from __future__ import annotations
@@ -33,6 +36,7 @@ from .scenario import SCENARIOS
 from .scripted import (CONTROLS, TEAM_CONTROLS, check_control, check_team_control, reference_client,
                        reference_drafter, reference_team_clients, run_control, run_team_control)
 from .team import ROLES, TEAMS, run_team, team_json, team_lines
+from .rubric import HEADER, grade, grade_json, grade_row, label_counts
 
 LEDGERS = ("given", "drafted")
 
@@ -77,6 +81,9 @@ def build_parser() -> argparse.ArgumentParser:
     rp.add_argument("--max-turns", type=int, help="override the recorded turn limit")
     rp.add_argument("--max-rounds", type=int, help="override the recorded check round limit")
     rp.add_argument("--json", action="store_true")
+    g = sub.add_parser("grade", help="rubric rows for every scripted reference and control")
+    g.add_argument("--scenario", choices=sorted(SCENARIOS), help="only this scenario")
+    g.add_argument("--json", action="store_true")
     return p
 
 
@@ -126,6 +133,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if not draft.missed else 1
     if args.cmd == "replay":
         return _replay(args)
+    if args.cmd == "grade":
+        return _grade(args)
     if args.max_rounds < 1 or args.max_turns < 1:
         print("--max-rounds and --max-turns must be at least 1", file=sys.stderr)
         return 2
@@ -208,3 +217,35 @@ def _replay(args) -> int:
     else:
         print("\n".join(replay_lines(result)))
     return 0 if result.identical else 1
+
+
+def grade_runs(scenario: str | None = None) -> list[tuple[str, object]]:
+    """(name, Report) for each scripted reference (both modes) and control, in a fixed order."""
+    out = []
+    for name, sc in SCENARIOS.items():
+        if scenario and name != scenario:
+            continue
+        for mode in MODES:
+            out.append((f"reference:{mode}", run_task(sc, reference_client(name), mode=mode, model="fake")))
+        for cname, c in CONTROLS.items():
+            if c.scenario == name:
+                out.append((cname, run_control(cname)))
+    return out
+
+
+def _grade(args) -> int:
+    runs = [(n, grade(r)) for n, r in grade_runs(args.scenario)]
+    bad = [n for n, g in runs if g.mode == LEDGER and g.ledger == "given" and g.false_accept]
+    if args.json:
+        print(json.dumps({"runs": [{"run": n, **grade_json(g)} for n, g in runs],
+                          "labels": label_counts([g for _, g in runs]),
+                          "ledger_false_accepts": bad}, indent=2, sort_keys=True))
+    else:
+        rows = [HEADER] + [grade_row(n, g) for n, g in runs]
+        widths = [max(len(str(r[i])) for r in rows) for i in range(len(HEADER))]
+        for r in rows:
+            print("  ".join(str(v).ljust(w) for v, w in zip(r, widths)).rstrip())
+        counts = label_counts([g for _, g in runs])
+        print(f"{len(runs)} runs: " + ", ".join(f"{k} {v}" for k, v in counts.items())
+              + f"; ledger mode false accepts on a given ledger: {len(bad)}")
+    return 1 if bad else 0

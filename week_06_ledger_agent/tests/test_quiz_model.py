@@ -14,8 +14,8 @@ def test_fake_quiz_passes(capsys, tmp_path):
     rec = tmp_path / "q.jsonl"
     assert load().main(["--fake", "--record", str(rec)]) == 0
     out = capsys.readouterr().out
-    assert "33/33 checks passed" in out
-    assert len(rec.read_text().splitlines()) == 27
+    assert "54/54 checks passed" in out
+    assert len(rec.read_text().splitlines()) == 41
 
 
 def test_live_without_ollama_exits_4(monkeypatch):

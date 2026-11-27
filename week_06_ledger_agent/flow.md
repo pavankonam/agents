@@ -96,3 +96,22 @@ flowchart TD
 ```
 
 8. **Replay (day 4):** `run_task` logs events as it goes (D24). `run --save` writes them with a header and the final files as JSONL. `replay` feeds the recorded model replies back through `ReplayClient` and runs the same worker loop, so tools and checks run again on the host. A tightened check diverges at the finish step that ran it (the result becomes a rejection), a changed starting file diverges at the first read of it, a changed prompt at the next turn's digest, a lower turn limit where the recording had another turn, and a file nobody touched at the final files. Header differences are printed as notes. Exit 0 identical, 1 diverged, 2 not a recording.
+
+## Scenarios and the rubric (day 5)
+
+```mermaid
+flowchart LR
+    S1[release_notes: contains, absent, max_lines, json_equals] --> RUN[run_task, prompt or ledger]
+    S2[config_migration: json_equals on dotted keys, absent] --> RUN
+    S3[docs_update: anchored regex, absent, contains, max_lines] --> RUN
+    RUN --> REP[Report: acceptance, end, rounds, rejections, steps, supervisor statuses, draft]
+    REP --> G[rubric.grade]
+    G --> M[acceptance met/total, false accept, rounds/limit,<br/>steps over reference, unenforced rules, uncovered hidden]
+    M --> L{Label}
+    L -- accepted but a check fails --> FA[FALSE_ACCEPT]
+    L -- not passed --> F[FAIL]
+    L -- passed after a rejection or extra steps --> PF[PASS_WITH_FIXES]
+    L -- passed first time in reference steps --> P[PASS]
+```
+
+9. **Scenarios and rubric (day 5):** three scenarios share ids R1 to R7. `config_migration` is judged by `json_equals` on nested keys (dotted lookup) plus an `absent` check that the flat keys are gone; invalid JSON fails every JSON check with the parse error and line as evidence, and `json_equals` refuses `0` for `false` and `1` for `true` (D31). `docs_update` is judged by regexes run per line (`re.MULTILINE`, so `^pip install acme==1\.4\.0$` needs the install command on its own line), an `absent` 1.3.2 and two line limits. `rubric.grade` turns any Report into the five measures and a label; `run` prints it, `run --json` includes it, and `grade` prints one row per scripted run.

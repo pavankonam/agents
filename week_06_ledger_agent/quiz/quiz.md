@@ -81,3 +81,23 @@ Answer: Exit 1. It diverges at event 9, step 5 (the first finish), field `result
 Verified: CLI printed `first divergence at event 9 (step 5), result (from char 421): recorded '...dy met stay checked.' vs replayed '...dy met stay checked.\nNo check rounds left (1).'` and exit 1; `test_lower_round_limit_changes_the_rejection_message` passes. **PASS**
 
 Day 4 result: 4/4 PASS.
+
+## Day 5 (2026-11-27)
+
+**Q17. Control `migrate_typed_prompt` writes `"port": "5432"` and `"debug": 0`. Which acceptance checks fail, and which of the two would have passed before today's change?**
+Answer: R3 (`database.port == '5432', expected 5432`) and R4 (`debug == 0, expected False`). It is a false accept, label FALSE_ACCEPT. Before D31, R4 would have passed because Python evaluates `0 == False` as true; the string port already failed because `'5432' != 5432`.
+Verified: `run_control('migrate_typed_prompt')` gave `[('R3', "app.json has database.port == '5432', expected 5432"), ('R4', 'app.json has debug == 0, expected False')]`; Python printed `0==False True`, `'5432'==5432 False`; `test_json_equals_does_not_mix_bools_and_numbers` passes. **PASS**
+
+**Q18. In `docs_inline_long_ledger`, what does the round 1 rejection list, and why does the install line fail although `pip install acme==1.4.0` is in README.md?**
+Answer: Two ids: R1 (`README.md has no match for /^pip install acme==1\.4\.0$/`) and R7 (`docs/cli.md has 33 lines, limit 30`). The regex is run with `re.MULTILINE` and anchored at both ends, so the command must be a line of its own; inside "Run `pip install acme==1.4.0`." it is not. The worker fixes both and the run grades PASS_WITH_FIXES (2 rounds, +3 steps).
+Verified: the printed rejection was exactly those two lines; `grade` showed `docs_inline_long_ledger ... PASS_WITH_FIXES 7/7 no 2/3 +3 0`. **PASS**
+
+**Q19. `path_escape` is never rejected. Why is its label PASS_WITH_FIXES and not PASS, while `chatty_ledger` is PASS?**
+Answer: The two refused calls (a write to `../outside.txt` and a read of `/etc/passwd`) are tool steps, so it ends with 8 steps against a reference of 6 (+2), and any extra step makes it PASS_WITH_FIXES. `chatty_ledger` spends an extra turn with no tool call; the rubric counts steps, not turns (D32), so it stays at +0 and grades PASS.
+Verified: `test_extra_steps_without_a_rejection_is_pass_with_fixes` passes; `grade` rows show `path_escape ... PASS_WITH_FIXES ... 1/3 +2` and `chatty_ledger ... PASS ... 1/3 +0`. **PASS**
+
+**Q20. What does `grade` report over all scripted runs, and where do the false accepts come from?**
+Answer: 30 runs (3 scenarios times 2 reference modes, plus 24 controls): FALSE_ACCEPT 6, FAIL 2, PASS_WITH_FIXES 10, PASS 12, and 0 ledger mode false accepts on a given ledger, so exit 0. Five false accepts are prompt mode (sloppy, clobber, migrate_leftovers, migrate_typed, docs_stale) and one is ledger mode on a drafted ledger with gaps (drafted_gap_clobber), which the exit rule allows because the gap is in the draft. The two FAILs are stubborn_ledger and drafted_prompt_only.
+Verified: CLI printed `30 runs: FALSE_ACCEPT 6, FAIL 2, PASS_WITH_FIXES 10, PASS 12; ledger mode false accepts on a given ledger: 0` with exit 0; `test_grade_runs_and_cli` passes. **PASS**
+
+Day 5 result: 4/4 PASS.

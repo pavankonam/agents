@@ -41,6 +41,15 @@ diverge at step 6, the finish) and against a changed notes/fixes.txt (must
 diverge at step 2, the read). Live mode records the ledger mode run and
 replays it: the host side must reproduce it exactly (required).
 
+Day 5 adds two scenarios (config_migration with JSON checks on nested keys,
+docs_update with regex checks and line limits) and a grading rubric (D32).
+--fake runs both new references in both modes, their drafted ledgers, 10 new
+controls (each declares its rubric label) and their replays, then checks the
+rubric over every scripted run: every reference grades PASS, no ledger mode
+run on a given ledger grades FALSE_ACCEPT, and every scenario has a prompt
+mode FALSE_ACCEPT that ledger mode turns into PASS_WITH_FIXES. Live runs print
+a rubric line per run.
+
 --record PATH appends one JSON report per run.
 
 Exit codes: 0 all pass, 1 some failed, 4 Ollama not ready.
@@ -64,6 +73,8 @@ from ledger_agent.scripted import (CONTROLS, TEAM_CONTROLS, check_control,  # no
                                    reference_team_clients, run_control, run_team_control)
 from ledger_agent.replay import recording, replay, with_check, with_file  # noqa: E402
 from ledger_agent.team import ROLES, TEAMS, run_team, team_json, team_lines  # noqa: E402
+from ledger_agent.rubric import grade  # noqa: E402
+from ledger_agent.cli import grade_runs  # noqa: E402
 
 
 def _record(path, report, to_json=report_json):
@@ -133,7 +144,33 @@ def run_fake(record: str | None = None, verbose: bool = False) -> tuple[int, int
     passed += ok
     print(f"{'PASS' if ok else 'FAIL'} prompt mode false accepts among team controls: {team_false} (need >= 2)")
     p, t = _replay_checks()
-    return passed + p, total + t
+    p2, t2 = _rubric_checks()
+    return passed + p + p2, total + t + t2
+
+
+def _rubric_checks() -> tuple[int, int]:
+    passed = total = 0
+    runs = [(n, grade(r)) for n, r in grade_runs()]
+    refs = [g for n, g in runs if n.startswith("reference:")]
+    ok = len(refs) == 2 * len(SCENARIOS) and all(g.label == "PASS" for g in refs)
+    total += 1
+    passed += ok
+    print(f"{'PASS' if ok else 'FAIL'} rubric: {sum(g.label == 'PASS' for g in refs)}/{len(refs)} "
+          f"reference runs grade PASS")
+    bad = [n for n, g in runs if g.mode == LEDGER and g.ledger == "given" and g.label == "FALSE_ACCEPT"]
+    total += 1
+    passed += not bad
+    print(f"{'PASS' if not bad else 'FAIL'} rubric: no ledger mode run on a given ledger grades "
+          f"FALSE_ACCEPT" + ("" if not bad else " | " + ", ".join(bad)))
+    for name in SCENARIOS:
+        mine = [g for n, g in runs if g.scenario == name and not n.startswith("reference:")]
+        fa = sum(g.mode == PROMPT and g.label == "FALSE_ACCEPT" for g in mine)
+        fixed = sum(g.mode == LEDGER and g.ledger == "given" and g.label == "PASS_WITH_FIXES" for g in mine)
+        ok = fa >= 1 and fixed >= 1
+        total += 1
+        passed += ok
+        print(f"{'PASS' if ok else 'FAIL'} rubric {name}: prompt FALSE_ACCEPT {fa}, ledger PASS_WITH_FIXES {fixed}")
+    return passed, total
 
 
 def _replay_checks() -> tuple[int, int]:

@@ -128,7 +128,8 @@ def run_check(check: Check, ws: Workspace) -> CheckResult:
         found, got = _lookup(data, key)
         if not found:
             return CheckResult(False, f"{check.path} has no key {key!r}")
-        if got != want:
+        # D31: JSON true is not 1 and false is not 0, although Python says they are equal
+        if got != want or isinstance(got, bool) != isinstance(want, bool):
             return CheckResult(False, f"{check.path} has {key} == {got!r}, expected {want!r}")
         return CheckResult(True, f"{check.path} has {key} == {got!r}")
     if check.kind == "max_lines":

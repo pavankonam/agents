@@ -48,9 +48,99 @@ def reference_responses() -> list[LLMResponse]:
 
 
 def reference_client(scenario: str = "release_notes") -> FakeClient:
-    if scenario != "release_notes":
-        raise KeyError(scenario)
-    return FakeClient(reference_responses())
+    return FakeClient(REFERENCES[scenario]())
+
+
+# config_migration (day 5, D29): JSON checks on nested keys
+
+MIGRATED = {"name": "acme", "schema": 2, "database": {"host": "db.internal", "port": 5432},
+            "debug": False, "log_level": "info"}
+GOOD_APP = json.dumps(MIGRATED, indent=2) + "\n"
+# nests the database but leaves the flat keys and debug on
+LEFTOVER_APP = json.dumps({**MIGRATED, "db_host": "db.internal", "db_port": 5432, "debug": True},
+                          indent=2) + "\n"
+# hand written JSON with a trailing comma: every json_equals check fails, the absent check passes
+BAD_JSON_APP = GOOD_APP.replace('"log_level": "info"', '"log_level": "info",')
+# port as a string and debug as 0: equal looking values of the wrong type
+TYPED_APP = json.dumps({**MIGRATED, "database": {"host": "db.internal", "port": "5432"}, "debug": 0},
+                       indent=2) + "\n"
+
+
+def _migrate_reads() -> list[LLMResponse]:
+    return [call("list_files"), call("read_file", path="MIGRATION.md"), call("read_file", path="app.json")]
+
+
+def migration_responses() -> list[LLMResponse]:
+    return _migrate_reads() + [call("write_file", path="app.json", content=GOOD_APP),
+                               call("finish", summary="app.json migrated to schema 2.")]
+
+
+def _migrate_then_fix(first: str) -> list[LLMResponse]:
+    return _migrate_reads() + [call("write_file", path="app.json", content=first),
+                               call("finish", summary="Migrated."),
+                               call("write_file", path="app.json", content=GOOD_APP),
+                               call("finish", summary="Fixed what the checks named.")]
+
+
+def _migrate_leftovers() -> list[LLMResponse]:
+    return _migrate_then_fix(LEFTOVER_APP)
+
+
+def _migrate_bad_json() -> list[LLMResponse]:
+    return _migrate_then_fix(BAD_JSON_APP)
+
+
+def _migrate_typed() -> list[LLMResponse]:
+    return _migrate_then_fix(TYPED_APP)
+
+
+# docs_update (day 5, D29): regex checks and line limits
+
+GOOD_README = ("# acme\n\nA small reporting tool.\n\n## Install\n\n```\npip install acme==1.4.0\n```\n\n"
+               "## Usage\n\n```\nacme report\nacme report --format csv\n```\n\n"
+               "See docs/cli.md for every option.\n")
+GOOD_CLI = ("# acme CLI\n\n## acme report\n\nPrints the weekly report.\n\n### --format\n\n"
+            "Output format: `table` (default), `csv` or `json`.\n\n```\nacme report --format json\n```\n")
+# installs 1.4.0 but keeps an upgrade note naming 1.3.2; documents the option without an example
+STALE_README = GOOD_README.replace("See docs/cli.md", "Upgrading from 1.3.2 needs no changes.\n\nSee docs/cli.md")
+STALE_CLI = ("# acme CLI\n\n## acme report\n\nPrints the weekly report.\n\n### --format\n\n"
+             "Output format: `table` (default), `csv` or `json`.\n")
+# the install line is inline prose, not its own line, so the anchored regex fails
+INLINE_README = GOOD_README.replace("```\npip install acme==1.4.0\n```", "Run `pip install acme==1.4.0`.")
+LONG_CLI = GOOD_CLI + "".join(f"- format note {i}\n" for i in range(20))
+
+
+def _docs_reads() -> list[LLMResponse]:
+    return [call("list_files"), call("read_file", path="notes/cli_changes.txt"),
+            call("read_file", path="README.md"), call("read_file", path="docs/cli.md")]
+
+
+def docs_responses() -> list[LLMResponse]:
+    return _docs_reads() + [call("write_file", path="README.md", content=GOOD_README),
+                            call("write_file", path="docs/cli.md", content=GOOD_CLI),
+                            call("finish", summary="README installs 1.4.0; docs/cli.md documents --format.")]
+
+
+def _docs_stale() -> list[LLMResponse]:
+    return _docs_reads() + [call("write_file", path="README.md", content=STALE_README),
+                            call("write_file", path="docs/cli.md", content=STALE_CLI),
+                            call("finish", summary="Docs updated."),
+                            call("write_file", path="README.md", content=GOOD_README),
+                            call("write_file", path="docs/cli.md", content=GOOD_CLI),
+                            call("finish", summary="Dropped 1.3.2 and added an example.")]
+
+
+def _docs_inline_long() -> list[LLMResponse]:
+    return _docs_reads() + [call("write_file", path="README.md", content=INLINE_README),
+                            call("write_file", path="docs/cli.md", content=LONG_CLI),
+                            call("finish", summary="Docs updated."),
+                            call("write_file", path="README.md", content=GOOD_README),
+                            call("write_file", path="docs/cli.md", content=GOOD_CLI),
+                            call("finish", summary="Install line on its own line, cli doc shortened.")]
+
+
+REFERENCES = {"release_notes": reference_responses, "config_migration": migration_responses,
+              "docs_update": docs_responses}
 
 
 def _sloppy() -> list[LLMResponse]:
@@ -122,10 +212,18 @@ def reference_draft_responses() -> list[LLMResponse]:
     return _reads() + [propose(*p) for p in FULL_DRAFT] + [call("done_drafting")]
 
 
+def scenario_draft_responses(scenario: str) -> list[LLMResponse]:
+    """A full draft for any scenario: read every file, propose each hidden check (D30)."""
+    sc = SCENARIOS[scenario]
+    return ([call("list_files")] + [call("read_file", path=p) for p in sorted(sc.files)]
+            + [propose(r.text, r.check.kind, r.check.path, r.check.value) for r in sc.requirements]
+            + [call("done_drafting")])
+
+
 def reference_drafter(scenario: str = "release_notes") -> FakeClient:
-    if scenario != "release_notes":
-        raise KeyError(scenario)
-    return FakeClient(reference_draft_responses())
+    if scenario == "release_notes":
+        return FakeClient(reference_draft_responses())
+    return FakeClient(scenario_draft_responses(scenario))
 
 
 def _gap_draft() -> list[LLMResponse]:
@@ -166,6 +264,7 @@ class Expect:
     missed: tuple[str, ...] | None = None      # drafted controls: hidden ids not covered
     draft_rejected: int | None = None          # drafted controls: proposals the host refused
     prompt_only: int | None = None             # drafted controls: rules without a check
+    label: str | None = None                   # day 5 (D32): the rubric label, when declared
 
 
 @dataclass(frozen=True)
@@ -220,6 +319,40 @@ CONTROLS: dict[str, Control] = {c.name: c for c in (
             Expect(False, "no_ledger", failed_ids=("R1", "R2", "R3", "R4", "R5", "R6"),
                    missed=("R1", "R2", "R3", "R4", "R5", "R6", "R7"), draft_rejected=0, prompt_only=2),
             "a drafted ledger with no enforced check refuses to start", drafter=_prompt_only_draft),
+    # day 5 (D29): config_migration and docs_update
+    Control("migrate_reference_ledger", LEDGER, migration_responses,
+            Expect(True, "accepted", label="PASS"), "a clean schema 2 migration passes on round 1",
+            scenario="config_migration"),
+    Control("migrate_leftovers_prompt", PROMPT, _migrate_leftovers,
+            Expect(False, "accepted", false_accept=True, failed_ids=("R4", "R7"), label="FALSE_ACCEPT"),
+            "nested database added, flat keys and debug left behind, accepted anyway",
+            scenario="config_migration"),
+    Control("migrate_leftovers_ledger", LEDGER, _migrate_leftovers,
+            Expect(True, "accepted", rejections=1, label="PASS_WITH_FIXES"),
+            "R4 and R7 send the leftovers back", scenario="config_migration"),
+    Control("migrate_bad_json_ledger", LEDGER, _migrate_bad_json,
+            Expect(True, "accepted", rejections=1, label="PASS_WITH_FIXES"),
+            "a trailing comma fails every JSON check with the parse error as evidence",
+            scenario="config_migration"),
+    Control("migrate_typed_prompt", PROMPT, _migrate_typed,
+            Expect(False, "accepted", false_accept=True, failed_ids=("R3", "R4"), label="FALSE_ACCEPT"),
+            "port as a string and debug as 0 look right and are wrong", scenario="config_migration"),
+    Control("migrate_typed_ledger", LEDGER, _migrate_typed,
+            Expect(True, "accepted", rejections=1, label="PASS_WITH_FIXES"),
+            "json_equals compares types, so '5432' and 0 are refused", scenario="config_migration"),
+    Control("docs_reference_ledger", LEDGER, docs_responses,
+            Expect(True, "accepted", label="PASS"), "both docs updated in reference steps",
+            scenario="docs_update"),
+    Control("docs_stale_prompt", PROMPT, _docs_stale,
+            Expect(False, "accepted", false_accept=True, failed_ids=("R2", "R5"), label="FALSE_ACCEPT"),
+            "a leftover 1.3.2 and a missing example pass prompt supervision", scenario="docs_update"),
+    Control("docs_stale_ledger", LEDGER, _docs_stale,
+            Expect(True, "accepted", rejections=1, label="PASS_WITH_FIXES"),
+            "R2 and R5 name the line and the missing example", scenario="docs_update"),
+    Control("docs_inline_long_ledger", LEDGER, _docs_inline_long,
+            Expect(True, "accepted", rejections=1, label="PASS_WITH_FIXES"),
+            "an inline install line misses the anchored regex and a 40 line doc breaks R7",
+            scenario="docs_update"),
 )}
 
 
@@ -250,6 +383,9 @@ def check_control(name: str, r: Report) -> list[str]:
                            ("prompt_only", e.prompt_only, len(d.get("prompt_only", ())))):
         if want is not None:
             pairs.append((key, got, want))
+    if e.label is not None:
+        from .rubric import grade
+        pairs.append(("label", grade(r).label, e.label))
     return [f"{k}: got {g!r}, expected {w!r}" for k, g, w in pairs if g != w]
 
 

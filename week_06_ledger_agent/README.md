@@ -30,6 +30,11 @@ python3 -m ledger_agent team --control team_clobber_ledger   # the reviewer gate
 python3 -m ledger_agent run --control sloppy_ledger --save run.jsonl   # record a replayable run
 python3 -m ledger_agent replay run.jsonl                 # re-run without a model: IDENTICAL, exit 0
 python3 -m ledger_agent replay run.jsonl --max-rounds 1  # DIVERGED at step 5, exit 1
+python3 -m ledger_agent run --scenario config_migration            # JSON migration, live
+python3 -m ledger_agent run --fake --scenario docs_update           # regex and line limits, scripted
+python3 -m ledger_agent run --control migrate_typed_prompt          # "5432" and 0 look right, false accept
+python3 -m ledger_agent grade            # rubric row for every scripted reference and control
+python3 -m ledger_agent grade --scenario docs_update --json
 python3 quiz/quiz_model.py --fake        # quiz the agent without Ollama
 python3 quiz/quiz_model.py               # quiz the agent through Ollama
 python3 -m pytest -q                     # tests, fake LLM only
@@ -39,4 +44,4 @@ python3 -m pytest -q                     # tests, fake LLM only
 
 ## Status
 
-Day 4 of 7: workspace, six check kinds, requirement ledger, `release_notes` scenario with 7 requirements, prompt and ledger supervisors, verdict with false accepts. Day 2 added model drafted ledgers (host validated proposals, prompt only rules kept visible, coverage of the hidden ledger). Day 3 added teams: a planner, a writer and a reviewer, each handoff gated by its own ledger slice, with a reviewer that can only reject by naming a failing check. Day 4 added deterministic replay: `run --save` records the run (model replies with a prompt digest per turn, exact tool results, check round statuses, end, final files) and `replay` re-runs it without a model, naming the first differing event when a check, a starting file, the prompt or a limit changed. All 14 single worker controls replay identically. 23 controls, quiz_model 33 checks in `--fake`, 146 tests. Next: two more scenarios and a grading rubric.
+Day 5 of 7: workspace, six check kinds, requirement ledger, three scenarios with 7 requirements each, prompt and ledger supervisors, verdict with false accepts. Day 2 added model drafted ledgers (host validated proposals, prompt only rules kept visible, coverage of the hidden ledger). Day 3 added teams: a planner, a writer and a reviewer, each handoff gated by its own ledger slice, with a reviewer that can only reject by naming a failing check. Day 4 added deterministic replay: `run --save` records the run (model replies with a prompt digest per turn, exact tool results, check round statuses, end, final files) and `replay` re-runs it without a model, naming the first differing event when a check, a starting file, the prompt or a limit changed. Day 5 added two scenarios, `config_migration` (JSON checks on nested keys, flat keys must go, `0` is not `false`) and `docs_update` (anchored regexes and line limits), and a grading rubric: every run gets acceptance, false accept, rounds used, steps over the reference, unenforced rules and one label (FALSE_ACCEPT, FAIL, PASS_WITH_FIXES, PASS). `grade` prints a row per scripted run: 30 runs, 6 false accepts, none in ledger mode on a given ledger. 33 controls, quiz_model 54 checks in `--fake`, 183 tests. Next: eval over seeded variants, prompt only vs ledger.

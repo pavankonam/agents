@@ -11,7 +11,7 @@ def test_list(capsys):
 
 def test_controls(capsys):
     assert main(["controls"]) == 0
-    assert "23/23 controls as declared" in capsys.readouterr().out
+    assert "33/33 controls as declared" in capsys.readouterr().out
 
 
 def test_run_fake_both_modes(capsys):

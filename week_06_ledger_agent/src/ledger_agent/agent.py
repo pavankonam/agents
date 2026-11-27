@@ -89,6 +89,8 @@ class Report:
     files: dict[str, str] = field(default_factory=dict)
     draft: dict | None = None
     events: list[dict] = field(default_factory=list)   # day 4 (D24): the replayable run log
+    reference_steps: int = 0    # day 5 (D32): what the rubric measures steps against
+    max_rounds: int = 0
 
 
 def _short(value: Any, n: int = 60) -> str:
@@ -137,7 +139,8 @@ def run_task(scenario: Scenario, client: LLMClient, mode: str = LEDGER, max_turn
     reqs = list(draft.requirements) if draft is not None else list(scenario.requirements)
     supervisor = Ledger(reqs)
     report = Report(scenario=scenario.name, mode=mode, model=model,
-                    ledger="drafted" if draft is not None else "given")
+                    ledger="drafted" if draft is not None else "given",
+                    reference_steps=scenario.reference_steps, max_rounds=max_rounds)
     if draft is not None:
         report.draft = draft_json(draft)
         if mode == LEDGER and not draft.enforced:
@@ -216,6 +219,8 @@ def report_lines(r: Report) -> list[str]:
     out = [f"{verdict} {r.scenario} mode={r.mode} ledger={r.ledger} model={r.model} end={r.end}",
            f"turns {r.turns}, steps {r.steps}, check rounds {r.rounds}, rejections {r.rejections}, "
            f"refused {r.refused}, writes {r.writes}"]
+    from .rubric import grade, grade_line
+    out.append(grade_line(grade(r)))
     if r.false_accept:
         out.append("FALSE ACCEPT: the handoff was accepted but the acceptance checks fail")
     if r.end == "no_ledger":
@@ -243,6 +248,8 @@ def report_json(r: Report, include_files: bool = False) -> dict:
     d = {k: getattr(r, k) for k in ("scenario", "mode", "model", "ledger", "draft", "end", "turns", "steps", "rounds",
                                      "rejections", "refused", "writes", "summary", "passed",
                                      "false_accept", "acceptance", "supervisor", "trace")}
+    from .rubric import grade, grade_json
+    d["grade"] = grade_json(grade(r))
     if include_files:
         d["files"] = r.files
     return d
