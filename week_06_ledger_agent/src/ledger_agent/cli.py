@@ -1,4 +1,4 @@
-"""Command line: list, check, controls, draft, run, team, replay.
+"""Command line: list, check, controls, draft, run, team, replay, grade, eval.
 
     python3 -m ledger_agent list
     python3 -m ledger_agent check [--model M]
@@ -11,6 +11,8 @@
                                 [--model M] [--json] [--record PATH] [--save PATH]
     python3 -m ledger_agent replay PATH [--max-turns N] [--max-rounds N] [--json]
     python3 -m ledger_agent grade [--scenario S] [--json]
+    python3 -m ledger_agent eval [--seeds N] [--seed-start K] [--scenario S] [--fake] [--model M]
+                                 [--format lines|json|markdown] [--max-rounds N] [--max-turns N]
 
 `run --save PATH` writes a replayable recording (JSONL, day 4). `replay` re-runs
 it without a model and exits 0 when every event, the end state and the final
@@ -18,7 +20,10 @@ files match, 1 at the first divergence, 2 when the file is not a recording.
 `draft` exits 0 when the drafted ledger covers every hidden requirement and 1
 otherwise. `grade` (day 5) runs each scenario's scripted reference in both modes
 and every control, and prints one rubric row per run; it exits 1 if any ledger
-mode run on a given ledger is a false accept. Exit codes: 0 pass, 1 fail, 2 usage error, 4 Ollama not ready.
+mode run on a given ledger is a false accept. `eval` (day 6) runs prompt and ledger
+supervision over seeded variants and exits 0 when no ledger mode run is a
+false accept, no scripted outcome drifts by seed and no variant leaks an
+original token, else 1. Exit codes: 0 pass, 1 fail, 2 usage error, 4 Ollama not ready.
 """
 
 from __future__ import annotations
@@ -36,6 +41,7 @@ from .scenario import SCENARIOS
 from .scripted import (CONTROLS, TEAM_CONTROLS, check_control, check_team_control, reference_client,
                        reference_drafter, reference_team_clients, run_control, run_team_control)
 from .team import ROLES, TEAMS, run_team, team_json, team_lines
+from .evaluate import eval_text, live_factory, run_eval
 from .rubric import HEADER, grade, grade_json, grade_row, label_counts
 
 LEDGERS = ("given", "drafted")
@@ -84,7 +90,35 @@ def build_parser() -> argparse.ArgumentParser:
     g = sub.add_parser("grade", help="rubric rows for every scripted reference and control")
     g.add_argument("--scenario", choices=sorted(SCENARIOS), help="only this scenario")
     g.add_argument("--json", action="store_true")
+    e = sub.add_parser("eval", help="prompt only vs ledger supervision over seeded variants")
+    e.add_argument("--seeds", type=int, default=3, help="number of seeds (default 3)")
+    e.add_argument("--seed-start", type=int, default=0, help="first seed (0 is the scenario as is)")
+    e.add_argument("--scenario", choices=sorted(SCENARIOS), help="only this scenario")
+    e.add_argument("--fake", action="store_true", help="scripted workers, no Ollama")
+    e.add_argument("--model", default=DEFAULT_MODEL)
+    e.add_argument("--format", default="lines", choices=("lines", "json", "markdown"))
+    e.add_argument("--max-rounds", type=int, default=3)
+    e.add_argument("--max-turns", type=int, default=16)
     return p
+
+
+def _eval(args) -> int:
+    if args.seeds < 1 or args.seed_start < 0:
+        print("--seeds must be at least 1 and --seed-start at least 0", file=sys.stderr)
+        return 2
+    seeds = list(range(args.seed_start, args.seed_start + args.seeds))
+    scenarios = [args.scenario] if args.scenario else None
+    if args.fake:
+        res = run_eval(seeds, scenarios, max_turns=args.max_turns, max_rounds=args.max_rounds)
+    else:
+        ok, msg = check_ollama(args.model)
+        if not ok:
+            print(msg, file=sys.stderr)
+            return 4
+        res = run_eval(seeds, scenarios, model=args.model, client_factory=live_factory(args.model),
+                       max_turns=args.max_turns, max_rounds=args.max_rounds)
+    print(eval_text(res, args.format))
+    return 0 if res.ok else 1
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -138,6 +172,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.max_rounds < 1 or args.max_turns < 1:
         print("--max-rounds and --max-turns must be at least 1", file=sys.stderr)
         return 2
+    if args.cmd == "eval":
+        return _eval(args)
     if args.cmd == "team":
         return _team(args)
     max_turns, max_rounds = args.max_turns, args.max_rounds

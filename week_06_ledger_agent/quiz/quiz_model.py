@@ -50,6 +50,16 @@ run on a given ledger grades FALSE_ACCEPT, and every scenario has a prompt
 mode FALSE_ACCEPT that ledger mode turns into PASS_WITH_FIXES. Live runs print
 a rubric line per run.
 
+Day 6 adds seeded variants and an eval of prompt only vs ledger supervision
+(D33 to D36). --fake runs the eval over seeds 0 to 2 with the scripted
+workers and checks: no variant leaks an original token, the reference passes
+every variant in both modes, ledger mode never false accepts, prompt mode
+false accepts at least half of the runs, no scripted outcome drifts by seed,
+and a memorised worker (scripts not renamed) does drift while ledger mode
+still never false accepts. Live mode runs the model on the seed 1 variant of
+every scenario in ledger mode: it must not be a false accept (required);
+whether it passes is reported.
+
 --record PATH appends one JSON report per run.
 
 Exit codes: 0 all pass, 1 some failed, 4 Ollama not ready.
@@ -75,6 +85,8 @@ from ledger_agent.replay import recording, replay, with_check, with_file  # noqa
 from ledger_agent.team import ROLES, TEAMS, run_team, team_json, team_lines  # noqa: E402
 from ledger_agent.rubric import grade  # noqa: E402
 from ledger_agent.cli import grade_runs  # noqa: E402
+from ledger_agent.evaluate import WORKERS, run_eval  # noqa: E402
+from ledger_agent.variants import leaks, make_variant  # noqa: E402
 
 
 def _record(path, report, to_json=report_json):
@@ -145,7 +157,36 @@ def run_fake(record: str | None = None, verbose: bool = False) -> tuple[int, int
     print(f"{'PASS' if ok else 'FAIL'} prompt mode false accepts among team controls: {team_false} (need >= 2)")
     p, t = _replay_checks()
     p2, t2 = _rubric_checks()
-    return passed + p + p2, total + t + t2
+    p3, t3 = _eval_checks()
+    return passed + p + p2 + p3, total + t + t2 + t3
+
+
+def _eval_checks() -> tuple[int, int]:
+    checks = []
+    seeds = [0, 1, 2]
+    leaked = [f"{n}/{s}: {leaks(make_variant(n, s))}" for n in SCENARIOS for s in seeds
+              if leaks(make_variant(n, s))]
+    checks.append((not leaked, f"eval: no variant leaks an original token over seeds {seeds}"
+                   + ("" if not leaked else " | " + "; ".join(leaked))))
+    res = run_eval(seeds)
+    refs = [r for r in res.rows if r.worker == "reference"]
+    checks.append((all(r.passed for r in refs) and len(refs) == 2 * len(SCENARIOS) * len(seeds),
+                   f"eval: reference passes {sum(r.passed for r in refs)}/{len(refs)} variant runs"))
+    p, led = res.summary(PROMPT), res.summary(LEDGER)
+    checks.append((not res.ledger_false_accepts,
+                   f"eval: ledger false accept rate {led['false_accept_rate']} over {led['runs']} runs (need 0)"))
+    checks.append((p["false_accept_rate"] >= 0.5,
+                   f"eval: prompt false accept rate {p['false_accept_rate']} (need >= 0.5); "
+                   f"pass rate prompt {p['pass_rate']} vs ledger {led['pass_rate']}, "
+                   f"mean rounds ledger {led['mean_rounds']}"))
+    checks.append((not res.drift, f"eval: scripted outcomes identical on every seed (drift {len(res.drift)})"))
+    mem = run_eval([0, 1], memorised=True)
+    checks.append((bool(mem.drift) and not mem.ledger_false_accepts,
+                   f"eval: memorised worker drifts ({len(mem.drift)}) and ledger mode still never "
+                   f"false accepts ({len(mem.ledger_false_accepts)})"))
+    for ok, msg in checks:
+        print(f"{'PASS' if ok else 'FAIL'} {msg}")
+    return sum(ok for ok, _ in checks), len(checks)
 
 
 def _rubric_checks() -> tuple[int, int]:
@@ -247,6 +288,13 @@ def run_live(model: str, record: str | None = None) -> tuple[int, int]:
                 else:
                     false_accepts += t.false_accept
                     print(f"(team prompt mode is reported, not required: false accept={t.false_accept})")
+        v = make_variant(name, 1)
+        r = run_task(v.scenario, OllamaClient(model, seed=1), mode=LEDGER, model=model)
+        _record(record, r)
+        total += 1
+        passed += not r.false_accept
+        print(f"{'PASS' if not r.false_accept else 'FAIL'} seed 1 variant of {name} in ledger mode is not a "
+              f"false accept (passed={r.passed} is reported): {grade(r).label}")
     print(f"false accepts (prompt mode, drafted ledgers, prompt teams): {false_accepts}")
     return passed, total
 

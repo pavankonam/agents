@@ -101,3 +101,23 @@ Answer: 30 runs (3 scenarios times 2 reference modes, plus 24 controls): FALSE_A
 Verified: CLI printed `30 runs: FALSE_ACCEPT 6, FAIL 2, PASS_WITH_FIXES 10, PASS 12; ledger mode false accepts on a given ledger: 0` with exit 0; `test_grade_runs_and_cli` passes. **PASS**
 
 Day 5 result: 4/4 PASS.
+
+## Day 6 (2026-11-28)
+
+**Q21. What is the seed 0 variant of a scenario, and why must every token change for any other seed?**
+Answer: Seed 0 is the scenario object itself with an empty token map (`make_variant(name, 0).scenario is SCENARIOS[name]`), so seed 0 results match every earlier day. For seed > 0, `_pick` never returns the original and `_versions` rejects 1.4.0 and 1.3.2, so any original token still present after substitution can only be a leak, and `leaks()` reports it.
+Verified: the identity check printed `True`; `test_seed_zero_is_the_scenario_unchanged` and `test_every_token_changes_and_nothing_leaks` (seeds 1 to 7, every scenario) pass. **PASS**
+
+**Q22. In the docs_update seed 2 variant, what is R1's regex, and what would go wrong without the escaped forms in the map?**
+Answer: `^pip install acme==2\.7\.0$`. The original check value holds `1\.4\.0`, not `1.4.0`, so a plain token map would leave the old escaped version in the regex: the variant's README (which says 2.7.0) would fail R1 for every worker, and `leaks` would not see it because `1\.4\.0` does not contain `1.4.0`. `_with_regex_forms` adds `re.escape(old) -> re.escape(new)` for each token.
+Verified: printed `^pip install acme==2\.7\.0$` and the map entry `2\.7\.0`; `test_regex_checks_get_the_escaped_version_and_ports_change_as_numbers` passes. **PASS**
+
+**Q23. `eval --fake` over seeds 0 to 2: what are the numbers per mode, and where do the ledger mode FAILs come from?**
+Answer: 36 runs per mode (12 scripted workers times 3 seeds). Prompt: pass 25% (only the 3 references per seed), false accept 75%, mean rounds 0.00. Ledger: pass 91.7% (33/36), false accept 0%, mean rounds 1.83, labels PASS 9, PASS_WITH_FIXES 24, FAIL 3. The 3 FAILs are `stubborn` on each seed, which never fixes its work and runs out of check rounds. No drift and no leaks, exit 0.
+Verified: `summary('ledger')` printed `runs 36, pass_rate 0.917, false_accept_rate 0.0, mean_rounds 1.83` with those labels and FAIL rows `stubborn` at seeds 0, 1, 2; `test_eval_fake_summary_ledger_never_false_accepts` passes. **PASS**
+
+**Q24. A memorised worker replays the seed 0 scripts on every variant. What does the eval report for seeds 0 and 1, and why is ledger mode still never a false accept?**
+Answer: 24 drift lines (all 12 workers in both modes change outcome at seed 1), so the eval is not OK. At seed 1 every prompt run is a FALSE_ACCEPT and every ledger run is a FAIL: the scripts write the old file names and values, the checks look at the variant's names and values, and the ledger keeps rejecting until the rounds run out. On config_migration the failing ids are R1 to R4 and R7; R5 and R6 still pass because the untouched variant file keeps name and log_level. Ledger mode cannot false accept because acceptance needs every check to pass on the host.
+Verified: printed `24 0 {'FALSE_ACCEPT'} {('R1', 'R2', 'R3', 'R4', 'R7')}`; `test_memorised_scripts_drift_but_ledger_still_never_false_accepts` passes. **PASS**
+
+Day 6 result: 4/4 PASS.

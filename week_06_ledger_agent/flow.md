@@ -115,3 +115,26 @@ flowchart LR
 ```
 
 9. **Scenarios and rubric (day 5):** three scenarios share ids R1 to R7. `config_migration` is judged by `json_equals` on nested keys (dotted lookup) plus an `absent` check that the flat keys are gone; invalid JSON fails every JSON check with the parse error and line as evidence, and `json_equals` refuses `0` for `false` and `1` for `true` (D31). `docs_update` is judged by regexes run per line (`re.MULTILINE`, so `^pip install acme==1\.4\.0$` needs the install command on its own line), an `absent` 1.3.2 and two line limits. `rubric.grade` turns any Report into the five measures and a label; `run` prints it, `run --json` includes it, and `grade` prints one row per scripted run.
+
+## Seeded variants and the eval (day 6)
+
+```mermaid
+flowchart LR
+    SC[Scenario] --> MV[make_variant name, seed]
+    SEED[seed] --> RNG["random.Random(name:seed)"] --> MAP[token map: fix ids, versions, file names,<br/>host, port, option name, plus escaped regex forms]
+    MAP --> MV
+    MV --> VS[variant Scenario: same ids, kinds, reference steps]
+    MV --> LK{leaks: original token still present?}
+    MAP --> SUB[substitute scripted replies]
+    VS --> RT[run_task in prompt and in ledger mode]
+    SUB --> RT
+    OL["OllamaClient(model, seed)"] -. live .-> RT
+    RT --> GR[rubric.grade per run]
+    GR --> SUMM[per mode and scenario: pass rate, false accept rate, mean rounds, labels]
+    GR --> DR{scripted: same label, failing ids, rounds on every seed?}
+    SUMM --> OUT[lines, JSON or Markdown]
+    DR --> EXIT[exit 0 no ledger false accept, no drift, no leak; else 1]
+    LK --> EXIT
+```
+
+10. **Seeded variants and eval (day 6):** `variants.make_variant(name, seed)` draws a token map from `random.Random(f"{name}:{seed}")` (seed 0 is the identity) and applies it in one pass, longest token first, to the title, brief, file paths and contents, requirement texts and check values; versions also get their regex escaped form, and the port is mapped as a number inside `json_equals`. Every token changes for seed > 0, so `leaks` can report any original value left behind. `evaluate.run_eval` runs each scenario's scripted workers (the reference and the faulty scripts) with the same substitution applied to their replies, or the live model with the seed passed to Ollama, under both supervisors, and grades each run. Scripted outcomes must not depend on the seed (drift); `memorised=True` replays the seed 0 scripts unchanged to show drift is caught. `eval` prints the summary as lines, JSON or Markdown with fixed exit codes.
