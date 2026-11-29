@@ -217,3 +217,38 @@ Each entry: what was decided, why, and what else was considered. New entries are
 **Decision:** `eval [--seeds N] [--seed-start K] [--scenario S] [--fake] [--model M] [--format lines|json|markdown]` runs every worker under both supervisors per scenario and seed and grades each run with the day 5 rubric. The summary per mode, overall and per scenario, has runs, pass rate, false accept rate, mean check rounds and label counts; JSON adds every row, the token maps, the ledger false accepts, drift and leaks. Live, the worker is `OllamaClient(model, seed=seed)` so the seed also fixes sampling. Exit 0 when no ledger mode run is a false accept, nothing drifts and nothing leaks; 1 otherwise; 2 for `--seeds` below 1, a negative `--seed-start` or limits below 1; 4 when Ollama is not ready. Default seeds 0 to 2 (72 scripted runs, well under a second). quiz_model `--fake` adds 6 eval checks (60 in all); live it runs the seed 1 variant of every scenario in ledger mode and requires no false accept.
 **Why:** Same exit code convention as `grade` and the other commands, and the same three formats as the week 04 and 05 evals so day 7's `report` can rebuild a table from recorded rows. Mean rounds is reported for prompt mode too (always 0) so the cost of the ledger is visible next to its benefit.
 **Alternatives:** Fail the exit code on a prompt mode false accept (that is the baseline's expected behaviour, not a failure of this project), a single combined score (hides the trade off between pass rate and rounds).
+
+## D37. eval --record writes one flat row per run; report rebuilds from rows only (2026-11-29)
+
+**Decision:** `eval --record PATH` appends one JSON line per run: `model` plus every `EvalRow` field (scenario, seed, worker, mode, label, passed, false accept, rounds, rejections, steps over, failing ids). `report PATH...` reads those lines and rebuilds the same summaries with `EvalResult.summary`, so the table code is shared with `eval` and a recorded file gives exactly the eval's numbers (checked by a test and by quiz_model). Nothing that needs a model is re-run; the two host side checks that need none are redone: leaks from `make_variant(scenario, seed)` and, for rows from model `fake`, seed drift.
+**Why:** The milestone asks for a table rebuilt from recorded runs per model. Flat rows are the smallest record that carries everything the summary needs and they append cleanly from several runs or machines. Sharing `summary` means `report` cannot disagree with `eval` about how a rate is computed.
+**Alternatives:** Record full replay recordings per run and rebuild by replaying (heavier, and the day 4 replay already covers determinism), store the eval JSON as one blob (cannot append runs from another session or model).
+
+## D38. Reading rules for recorded rows (2026-11-29)
+
+**Decision:** A missing `seed` is 0, missing `rejections` and `steps_over` are 0, missing `failed_ids` is empty, a missing `model` is `unknown`. `scenario`, `worker`, `mode`, `label`, `passed`, `false_accept` and `rounds` are required, and scenario, mode and label must be known; a bad line stops the report with `path:line` and exit 2. The same (model, scenario, seed, worker, mode) twice keeps the last row and the count is shown as replaced. Drift is only checked for `fake` rows because a model may legitimately change by seed (D35). Exit 0 when no model has a ledger mode false accept, drift or a leak; 1 otherwise; 2 for a missing file, a bad line or no rows.
+**Why:** Same defaults as the week 04 report (seed 0 when absent) so older or hand written rows still load. Last row wins makes re-running `run_baseline.sh` after a fix replace the stale result instead of double counting it. Refusing unknown labels catches a file from another week's project.
+**Alternatives:** Skip bad lines with a warning (a silently smaller table is worse than an error), average duplicates (mixes two versions of the code).
+
+## D39. results/run_baseline.sh and the committed fake table (2026-11-29)
+
+**Decision:** `results/run_baseline.sh [model] [seeds]` checks Ollama, records `results/<model slug>_eval.jsonl` with `eval --record`, and rebuilds `results/RESULTS.md` from every `results/*_eval.jsonl` with `report --format markdown`, the same shape as weeks 04 and 05. Today `results/fake_eval.jsonl` (72 scripted rows, seeds 0 to 2) and the table built from it are committed; a test and quiz_model check that the committed rows rebuild the committed table. The qwen3:4b rows are not recorded because the automation's shell has no Ollama; RESULTS.md says so.
+**Why:** One command turns a machine with Ollama into a recorded baseline, and the fake rows prove the pipeline end to end until then.
+**Alternatives:** Mock a qwen3:4b file (would be a made up result), block the close on the live run (the automation cannot run it).
+
+## Retro (2026-11-29)
+
+**What worked**
+* The fresh acceptance ledger as the only verdict (D8) made every later feature measurable in one place: drafted ledgers, teams, replay, the rubric and the eval all report false accepts the same way.
+* Prompt and ledger mode share the prompt word for word, so the gap is the supervisor alone: over seeds 0 to 2, 75% false accepts in prompt mode against 0% in ledger mode at 92% pass and 1.83 mean check rounds.
+* Controls with declared outcomes and labels (33) plus the memorised worker control showed each measure has teeth, including the drafted gap that still false accepts in ledger mode, which is the honest limit of a model written ledger.
+* Small, data shaped checks (six kinds through `make_check`) were enough for three quite different chores, and D31 (no `0` for `false`) showed why a check must be exact.
+
+**What did not**
+* The live qwen3:4b baseline is again not recorded, now the fourth week in a row: the automation runs where Ollama is not available. The command is ready (`bash results/run_baseline.sh`), but next week's PRD must either run the live step where Ollama is, or state up front that results are scripted only.
+* Teams are not replayable (D28) and are not in the eval; the multi agent part has the least measurement.
+* `scripted.py` reached 570 lines of hand written replies; deriving faulty workers from the reference by small mutations would have been shorter.
+
+**Carry over**
+* Record live baselines for weeks 04 to 06 on a machine with Ollama.
+* Reuse the acceptance ledger as the done signal for any future agent that edits files.

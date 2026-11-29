@@ -14,7 +14,7 @@ def test_fake_quiz_passes(capsys, tmp_path):
     rec = tmp_path / "q.jsonl"
     assert load().main(["--fake", "--record", str(rec)]) == 0
     out = capsys.readouterr().out
-    assert "60/60 checks passed" in out
+    assert "63/63 checks passed" in out
     assert len(rec.read_text().splitlines()) == 41
 
 

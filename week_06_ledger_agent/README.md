@@ -38,13 +38,27 @@ python3 -m ledger_agent grade --scenario docs_update --json
 python3 -m ledger_agent eval --fake      # prompt vs ledger over seeds 0 to 2, scripted workers
 python3 -m ledger_agent eval --seeds 5 --format markdown   # live model, seed passed to Ollama
 python3 -m ledger_agent eval --fake --scenario docs_update --seed-start 3 --format json
+python3 -m ledger_agent eval --fake --record rows.jsonl   # one JSON line per run
+python3 -m ledger_agent report rows.jsonl --format markdown   # rebuild the table from recorded rows
+bash results/run_baseline.sh qwen3:4b    # record a live baseline and rebuild results/RESULTS.md
 python3 quiz/quiz_model.py --fake        # quiz the agent without Ollama
 python3 quiz/quiz_model.py               # quiz the agent through Ollama
 python3 -m pytest -q                     # tests, fake LLM only
 ```
 
-`LEDGER_AGENT_MODEL` changes the default model. Exit codes: 0 pass, 1 fail, 2 usage error, 4 Ollama not ready. `eval` exits 0 only when no ledger mode run is a false accept, no scripted outcome drifts by seed and no variant leaks an original value.
+`LEDGER_AGENT_MODEL` changes the default model. Exit codes: 0 pass, 1 fail, 2 usage error, 4 Ollama not ready. `eval` and `report` exit 0 only when no ledger mode run is a false accept, no scripted outcome drifts by seed and no variant leaks an original value.
+
+## Results
+
+From [results/RESULTS.md](results/RESULTS.md), rebuilt by `report` from `results/fake_eval.jsonl` (12 scripted workers, seeds 0 to 2, each under both supervisors):
+
+| mode | runs | pass rate | false accept rate | mean check rounds |
+|---|---:|---:|---:|---:|
+| prompt only | 36 | 25% | 75% | 0.00 |
+| ledger | 36 | 92% | 0% | 1.83 |
+
+The ledger turns every broken handoff that prompt only supervision accepted into a rejection with evidence; the 3 ledger FAILs are the `stubborn` worker that never fixes its work. A gap in a model drafted ledger can still false accept (`drafted_gap_clobber`), which is the limit of letting the model write its own rules. The live qwen3:4b rows are not recorded yet: run `bash results/run_baseline.sh` where Ollama is installed.
 
 ## Status
 
-Day 6 of 7: workspace, six check kinds, requirement ledger, three scenarios with 7 requirements each, prompt and ledger supervisors, verdict with false accepts. Day 2 added model drafted ledgers (host validated proposals, prompt only rules kept visible, coverage of the hidden ledger). Day 3 added teams: a planner, a writer and a reviewer, each handoff gated by its own ledger slice, with a reviewer that can only reject by naming a failing check. Day 4 added deterministic replay: `run --save` records the run (model replies with a prompt digest per turn, exact tool results, check round statuses, end, final files) and `replay` re-runs it without a model, naming the first differing event when a check, a starting file, the prompt or a limit changed. Day 5 added two scenarios, `config_migration` (JSON checks on nested keys, flat keys must go, `0` is not `false`) and `docs_update` (anchored regexes and line limits), and a grading rubric: every run gets acceptance, false accept, rounds used, steps over the reference, unenforced rules and one label (FALSE_ACCEPT, FAIL, PASS_WITH_FIXES, PASS). `grade` prints a row per scripted run: 30 runs, 6 false accepts, none in ledger mode on a given ledger. Day 6 added seeded variants (fix ids, versions, file names, host, port and option name drawn per seed, seed 0 unchanged, leaks reported) and `eval`, which runs every scripted worker renamed for the variant (or the live model with the seed) under both supervisors. Over seeds 0 to 2 with scripted workers: prompt mode 25% pass and 75% false accept, ledger mode 92% pass, 0% false accept, 1.83 mean check rounds, no seed drift. 33 controls, quiz_model 60 checks in `--fake`, 198 tests. Next: `report` from recorded runs and a real qwen3:4b baseline.
+Done (2026-11-23 to 2026-11-29). Day 1 built the workspace, six check kinds, the requirement ledger, prompt and ledger supervisors and the verdict with false accepts. Day 2 added model drafted ledgers, day 3 planner, writer and reviewer handoffs gated by ledger slices, day 4 deterministic replay, day 5 two more scenarios and the rubric, day 6 seeded variants and `eval`. Day 7 added `eval --record`, `report` (rows grouped by model, same summary code as `eval`, leaks and scripted drift recomputed, exit 0/1/2), `results/run_baseline.sh` and the committed fake results. 33 controls, quiz 28/28 PASS, quiz_model 63 checks in `--fake`, 211 tests. Retro at the end of [decision.md](decision.md).

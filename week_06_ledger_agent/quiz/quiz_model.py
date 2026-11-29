@@ -60,6 +60,13 @@ still never false accepts. Live mode runs the model on the seed 1 variant of
 every scenario in ledger mode: it must not be a false accept (required);
 whether it passes is reported.
 
+Day 7 adds `report` (D37 to D39). --fake records the seeds 0 to 2 eval as
+rows in a temporary file and rebuilds it with `report`: every summary must
+equal the eval's, with no drift and no leaks; the committed
+results/*_eval.jsonl must rebuild into the table in results/RESULTS.md; and a
+memorised recording must report drift. Live mode also records its seed 1
+runs as rows and checks that `report` rebuilds them (required).
+
 --record PATH appends one JSON report per run.
 
 Exit codes: 0 all pass, 1 some failed, 4 Ollama not ready.
@@ -87,6 +94,10 @@ from ledger_agent.rubric import grade  # noqa: E402
 from ledger_agent.cli import grade_runs  # noqa: E402
 from ledger_agent.evaluate import WORKERS, run_eval  # noqa: E402
 from ledger_agent.variants import leaks, make_variant  # noqa: E402
+from ledger_agent.report import load_rows, report_markdown, write_rows  # noqa: E402
+from ledger_agent.evaluate import EvalResult, _row  # noqa: E402
+
+RESULTS = Path(__file__).resolve().parents[1] / "results"
 
 
 def _record(path, report, to_json=report_json):
@@ -158,7 +169,41 @@ def run_fake(record: str | None = None, verbose: bool = False) -> tuple[int, int
     p, t = _replay_checks()
     p2, t2 = _rubric_checks()
     p3, t3 = _eval_checks()
-    return passed + p + p2 + p3, total + t + t2 + t3
+    p4, t4 = _report_checks()
+    return passed + p + p2 + p3 + p4, total + t + t2 + t3 + t4
+
+
+def _round_trip(res) -> bool:
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        path = str(Path(d) / "rows.jsonl")
+        write_rows(path, res)
+        rep = load_rows([path])[res.model].result
+    scopes = [None, *res.scenarios]
+    return (len(rep.rows) == len(res.rows)
+            and all(rep.summary(m, s) == res.summary(m, s) for s in scopes for m in (PROMPT, LEDGER)))
+
+
+def _report_checks() -> tuple[int, int]:
+    checks = []
+    res = run_eval([0, 1, 2])
+    checks.append((_round_trip(res), f"report: {len(res.rows)} recorded rows rebuild every eval summary"))
+    files = sorted(str(p) for p in RESULTS.glob("*_eval.jsonl"))
+    reps = load_rows(files) if files else {}
+    table = (RESULTS / "RESULTS.md").read_text() if (RESULTS / "RESULTS.md").is_file() else ""
+    checks.append((bool(reps) and report_markdown(reps) in table and all(m.result.ok for m in reps.values()),
+                   f"report: committed rows ({', '.join(reps) or 'none'}) rebuild results/RESULTS.md"))
+    mem = run_eval([0, 1], memorised=True)
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        path = str(Path(d) / "mem.jsonl")
+        write_rows(path, mem)
+        drift = load_rows([path])["fake"].result.drift
+    checks.append((drift == mem.drift and len(drift) == 24,
+                   f"report: a memorised recording reports the same drift ({len(drift)})"))
+    for ok, msg in checks:
+        print(f"{'PASS' if ok else 'FAIL'} {msg}")
+    return sum(ok for ok, _ in checks), len(checks)
 
 
 def _eval_checks() -> tuple[int, int]:
@@ -250,6 +295,7 @@ def _replay_checks() -> tuple[int, int]:
 def run_live(model: str, record: str | None = None) -> tuple[int, int]:
     passed = total = 0
     false_accepts = 0
+    seed_rows = EvalResult(model=model, seeds=[1], scenarios=list(SCENARIOS))
     for name, scenario in SCENARIOS.items():
         for mode in (LEDGER, PROMPT):
             r = run_task(scenario, OllamaClient(model), mode=mode, model=model)
@@ -295,6 +341,11 @@ def run_live(model: str, record: str | None = None) -> tuple[int, int]:
         passed += not r.false_accept
         print(f"{'PASS' if not r.false_accept else 'FAIL'} seed 1 variant of {name} in ledger mode is not a "
               f"false accept (passed={r.passed} is reported): {grade(r).label}")
+        seed_rows.rows.append(_row(r, 1, "model"))
+    total += 1
+    ok = _round_trip(seed_rows)
+    passed += ok
+    print(f"{'PASS' if ok else 'FAIL'} report rebuilds the {len(seed_rows.rows)} live seed 1 rows")
     print(f"false accepts (prompt mode, drafted ledgers, prompt teams): {false_accepts}")
     return passed, total
 

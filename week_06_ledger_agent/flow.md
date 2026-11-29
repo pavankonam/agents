@@ -138,3 +138,22 @@ flowchart LR
 ```
 
 10. **Seeded variants and eval (day 6):** `variants.make_variant(name, seed)` draws a token map from `random.Random(f"{name}:{seed}")` (seed 0 is the identity) and applies it in one pass, longest token first, to the title, brief, file paths and contents, requirement texts and check values; versions also get their regex escaped form, and the port is mapped as a number inside `json_equals`. Every token changes for seed > 0, so `leaks` can report any original value left behind. `evaluate.run_eval` runs each scenario's scripted workers (the reference and the faulty scripts) with the same substitution applied to their replies, or the live model with the seed passed to Ollama, under both supervisors, and grades each run. Scripted outcomes must not depend on the seed (drift); `memorised=True` replays the seed 0 scripts unchanged to show drift is caught. `eval` prints the summary as lines, JSON or Markdown with fixed exit codes.
+
+## Recorded rows and the report (day 7)
+
+```mermaid
+flowchart LR
+    EV[eval --record PATH] --> ROWS[JSONL: model + EvalRow per run]
+    BS[results/run_baseline.sh model] --> EV
+    ROWS --> LD[load_rows: validate, seed 0 when absent, last row wins]
+    LD --> GRP[group by model]
+    GRP --> SUM[EvalResult.summary per mode and scenario, same code as eval]
+    GRP --> LK[leaks from make_variant scenario, seed]
+    GRP --> DR[drift, scripted rows only]
+    SUM --> OUT[lines, JSON or Markdown]
+    OUT --> RES[results/RESULTS.md]
+    LK --> EX[exit 0 OK, 1 ledger false accept, drift or leak, 2 bad file]
+    DR --> EX
+```
+
+11. **Report (day 7):** `eval --record PATH` appends one row per run. `report PATH...` groups rows by model and rebuilds the eval's summaries with the same `summary` code, so a recorded file reproduces the eval's numbers exactly. A missing seed is 0 and a re-recorded run replaces the old one. Leaks are recomputed from `(scenario, seed)` and drift only for scripted rows. `results/run_baseline.sh` records a model and rebuilds `results/RESULTS.md`; the committed table comes from `results/fake_eval.jsonl`.

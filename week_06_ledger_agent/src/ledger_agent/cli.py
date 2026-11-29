@@ -1,4 +1,4 @@
-"""Command line: list, check, controls, draft, run, team, replay, grade, eval.
+"""Command line: list, check, controls, draft, run, team, replay, grade, eval, report.
 
     python3 -m ledger_agent list
     python3 -m ledger_agent check [--model M]
@@ -13,6 +13,8 @@
     python3 -m ledger_agent grade [--scenario S] [--json]
     python3 -m ledger_agent eval [--seeds N] [--seed-start K] [--scenario S] [--fake] [--model M]
                                  [--format lines|json|markdown] [--max-rounds N] [--max-turns N]
+                                 [--record PATH]
+    python3 -m ledger_agent report PATH [PATH ...] [--format lines|json|markdown]
 
 `run --save PATH` writes a replayable recording (JSONL, day 4). `replay` re-runs
 it without a model and exits 0 when every event, the end state and the final
@@ -23,7 +25,10 @@ and every control, and prints one rubric row per run; it exits 1 if any ledger
 mode run on a given ledger is a false accept. `eval` (day 6) runs prompt and ledger
 supervision over seeded variants and exits 0 when no ledger mode run is a
 false accept, no scripted outcome drifts by seed and no variant leaks an
-original token, else 1. Exit codes: 0 pass, 1 fail, 2 usage error, 4 Ollama not ready.
+original token, else 1. `eval --record PATH` appends one JSON line per run;
+`report` (day 7) rebuilds the summaries per model from such files and exits
+0 or 1 by the same rule, 2 when a file is missing, a line is bad or there
+are no rows. Exit codes: 0 pass, 1 fail, 2 usage error, 4 Ollama not ready.
 """
 
 from __future__ import annotations
@@ -42,6 +47,7 @@ from .scripted import (CONTROLS, TEAM_CONTROLS, check_control, check_team_contro
                        reference_drafter, reference_team_clients, run_control, run_team_control)
 from .team import ROLES, TEAMS, run_team, team_json, team_lines
 from .evaluate import eval_text, live_factory, run_eval
+from .report import ReportError, load_rows, report_ok, report_text, write_rows
 from .rubric import HEADER, grade, grade_json, grade_row, label_counts
 
 LEDGERS = ("given", "drafted")
@@ -99,7 +105,21 @@ def build_parser() -> argparse.ArgumentParser:
     e.add_argument("--format", default="lines", choices=("lines", "json", "markdown"))
     e.add_argument("--max-rounds", type=int, default=3)
     e.add_argument("--max-turns", type=int, default=16)
+    e.add_argument("--record", metavar="PATH", help="append one JSON line per run (read by report)")
+    rr = sub.add_parser("report", help="rebuild the results table from recorded eval rows")
+    rr.add_argument("paths", nargs="+", metavar="PATH")
+    rr.add_argument("--format", default="lines", choices=("lines", "json", "markdown"))
     return p
+
+
+def _report(args) -> int:
+    try:
+        reports = load_rows(args.paths)
+    except ReportError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    print(report_text(reports, args.format))
+    return 0 if report_ok(reports) else 1
 
 
 def _eval(args) -> int:
@@ -117,6 +137,8 @@ def _eval(args) -> int:
             return 4
         res = run_eval(seeds, scenarios, model=args.model, client_factory=live_factory(args.model),
                        max_turns=args.max_turns, max_rounds=args.max_rounds)
+    if args.record:
+        write_rows(args.record, res)
     print(eval_text(res, args.format))
     return 0 if res.ok else 1
 
@@ -169,6 +191,8 @@ def main(argv: list[str] | None = None) -> int:
         return _replay(args)
     if args.cmd == "grade":
         return _grade(args)
+    if args.cmd == "report":
+        return _report(args)
     if args.max_rounds < 1 or args.max_turns < 1:
         print("--max-rounds and --max-turns must be at least 1", file=sys.stderr)
         return 2

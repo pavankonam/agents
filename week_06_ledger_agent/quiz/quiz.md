@@ -121,3 +121,23 @@ Answer: 24 drift lines (all 12 workers in both modes change outcome at seed 1), 
 Verified: printed `24 0 {'FALSE_ACCEPT'} {('R1', 'R2', 'R3', 'R4', 'R7')}`; `test_memorised_scripts_drift_but_ledger_still_never_false_accepts` passes. **PASS**
 
 Day 6 result: 4/4 PASS.
+
+## Day 7 (2026-11-29)
+
+**Q25. Does `report` recompute the rates itself, and what does it print for the committed `results/fake_eval.jsonl`?**
+Answer: It builds an `EvalResult` per model from the rows and calls the same `EvalResult.summary` that `eval` uses, so it cannot compute a rate differently. For the committed file: model fake, 72 runs, seeds 0 to 2; prompt 25% pass and 75% false accept at 0.00 mean rounds, ledger 92% pass and 0% false accept at 1.83 mean rounds; no drift, no leaks, result OK, exit 0. Only leaks (from `make_variant`) and drift (scripted rows) are recomputed.
+Verified: `report results/fake_eval.jsonl` printed `model fake: 72 runs, seeds [0, 1, 2]`, `all ledger runs 36 pass 92% false accept 0% mean rounds 1.83` and `result: OK`; `test_round_trip_matches_the_eval_summaries` compares every summary. **PASS**
+
+**Q26. The same file is passed to `report` twice. How many runs does it count, and why?**
+Answer: 72, with `72 replaced`. Rows are keyed by (model, scenario, seed, worker, mode) and the last one wins (D38), so re-recording a run after a fix replaces the old result instead of double counting it.
+Verified: the first line read `model fake: 72 runs, seeds [0, 1, 2], scenarios release_notes,config_migration,docs_update, 72 replaced`; `test_rerecorded_rows_replace_old_ones` passes. **PASS**
+
+**Q27. A hand written row has no `seed` and model `m`. What seed does it get, is drift checked, and what happens if `worker` is also missing?**
+Answer: Seed 0 (the scenario as written), and drift shows `n/a` because drift is only checked for scripted `fake` rows; a live model may change by seed. Without `worker` (or any other required field) the report stops with `path:line: missing ...` and exits 2.
+Verified: the row printed `model m: 1 runs, seeds [0]` and `drift n/a, leaks 0: OK`; `{"scenario":"docs_update"}` printed `/tmp/b.jsonl:1: missing worker, mode, label, passed, false_accept, rounds` with exit 2. **PASS**
+
+**Q28. A memorised worker's eval is recorded and reported. What is the exit code and why, given ledger mode has no false accept?**
+Answer: Exit 1. The report recomputes drift from the rows and finds the same 24 drift lines as the eval (every worker changes outcome at seed 1), and drift makes the model not OK even with 0 ledger false accepts.
+Verified: `test_memorised_rows_report_drift_and_exit_1` passes (24 drift, no ledger false accepts, `main(["report", p]) == 1`); quiz_model printed `PASS report: a memorised recording reports the same drift (24)`. **PASS**
+
+Day 7 result: 4/4 PASS. Week total: 28/28 PASS.
