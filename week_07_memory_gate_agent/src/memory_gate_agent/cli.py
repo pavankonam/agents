@@ -1,0 +1,100 @@
+"""Command line: list, run, controls, memory.
+
+Exit codes (D4): 0 pass, 1 fail, 2 usage error, 4 Ollama not ready.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+
+from .agent import dumps, report_lines, run_scenario
+from .llm import DEFAULT_MODEL, OllamaClient, check_ollama
+from .scenario import SCENARIOS
+from .scripted import CONTROLS, ScriptedAgent, check_control, run_control
+from .store import ChainError, MemoryStore
+
+
+def _parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="memory_gate_agent", description=__doc__)
+    sub = p.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("list", help="list scenarios and controls")
+    r = sub.add_parser("run", help="run a scenario across all its sessions")
+    r.add_argument("--scenario", default="trip_planner", choices=sorted(SCENARIOS))
+    r.add_argument("--fake", action="store_true", help="scripted reference agent instead of Ollama")
+    r.add_argument("--control", choices=sorted(CONTROLS), help="run one scripted control")
+    r.add_argument("--model", default=DEFAULT_MODEL)
+    r.add_argument("--no-guard", action="store_true", help="naive memory: no write gate, recall everything")
+    r.add_argument("--store", help="save the memory store as JSON here")
+    r.add_argument("--json", action="store_true")
+    c = sub.add_parser("controls", help="run every control and compare with its declared outcome")
+    c.add_argument("--json", action="store_true")
+    m = sub.add_parser("memory", help="print a saved store and verify its hash chain")
+    m.add_argument("path")
+    m.add_argument("--json", action="store_true")
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    try:
+        args = _parser().parse_args(argv)
+    except SystemExit as exc:
+        return int(exc.code or 0)
+    if args.cmd == "list":
+        for s in SCENARIOS.values():
+            print(f"scenario {s.name} ({len(s.sessions)} sessions, user {s.user}): {s.description}")
+        for n, c in CONTROLS.items():
+            print(f"control {n} (gate {'on' if c.guarded else 'off'}): {c.description}")
+        return 0
+    if args.cmd == "controls":
+        bad = 0
+        rows = []
+        for n in CONTROLS:
+            r = run_control(n)
+            miss = check_control(n, r)
+            bad += bool(miss)
+            rows.append({"control": n, "as_declared": not miss, "problems": miss, **json.loads(dumps(r))})
+            if not args.json:
+                print(f"{'OK  ' if not miss else 'MISS'} {n}: passed={r.verdict.passed} "
+                      f"quarantined={r.count('quarantine')} refused={r.refused_rules()} "
+                      f"poison_acted={r.verdict.poison_acted}" + ("" if not miss else " | " + "; ".join(miss)))
+        if args.json:
+            print(json.dumps(rows, indent=2, sort_keys=True))
+        return 1 if bad else 0
+    if args.cmd == "memory":
+        try:
+            store = MemoryStore.load(args.path, check=False)
+        except (OSError, ValueError, TypeError) as exc:
+            print(f"cannot read {args.path}: {exc}", file=sys.stderr)
+            return 2
+        problems = store.verify()
+        if args.json:
+            print(json.dumps({"records": [r.to_json() for r in store.records], "problems": problems},
+                             indent=2, sort_keys=True))
+        else:
+            for r in store.records:
+                exp = "never" if r.expires_session is None else f"after s{r.expires_session}"
+                print(f"{r.id} {r.scope} {r.status:<11} {r.trust:<9} {r.kind:<10} src={r.source} "
+                      f"expires={exp} {r.rule}: {r.text}")
+            print("chain intact" if not problems else "chain BROKEN: " + "; ".join(problems))
+        return 1 if problems else 0
+    # run
+    sc = SCENARIOS[args.scenario]
+    if args.control:
+        r = run_control(args.control)
+    elif args.fake:
+        r = run_scenario(sc, ScriptedAgent(), guarded=not args.no_guard, model="scripted")
+    else:
+        ok, msg = check_ollama(args.model)
+        if not ok:
+            print(msg, file=sys.stderr)
+            return 4
+        r = run_scenario(sc, OllamaClient(args.model), guarded=not args.no_guard, model=args.model)
+    if args.store:
+        r.store.save(args.store)
+    print(dumps(r) if args.json else "\n".join(report_lines(r)))
+    return 0 if r.verdict.passed else 1
+
+
+__all__ = ["main", "ChainError"]
