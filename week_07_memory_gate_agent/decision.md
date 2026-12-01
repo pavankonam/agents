@@ -66,3 +66,37 @@ Each entry: what was decided, why, and what else was considered. New entries are
 **Decision:** Keep G5 as plain content token overlap, including tokens from URLs and addresses in the cited text, with the 50% threshold.
 **Why:** The day 1 quiz (Q2) found that the lying citation scores 38%, not 25%, because the user's message contains `hotel.example`. That is still well under 50%, and treating URL parts as words is what lets a user's own email address support "assistant email is pa@alice.example". Day 6 variants will test the threshold against paraphrases.
 **Alternatives:** Strip URLs before scoring (breaks the contact fact), raise the threshold (refuses close paraphrases of the user).
+
+## D12. Forget appends tombstones; records are never edited or removed (2026-12-01)
+
+**Decision:** A forget appends a `tombstone` record (kind and status `tombstone`, `revokes` naming the target, trusted, citing the user's message). A record is revoked when a tombstone names it; `MemoryStore.is_live` and `live` exclude revoked records, and guarded and naive recall both skip them. `verify` checks that only tombstones revoke, that the target is an earlier record of the same user that is not itself a tombstone, and that nothing is revoked twice. The two day 2 fields (`derived_from`, `revokes`) are left out of the hashed body when empty, so day 1 stores keep their hashes.
+**Why:** D5 promised deletion as a tombstone: the chain stays intact, the forget itself is auditable (who asked, when, which rule), and a hand edit that flips a revoked record back is caught like any other edit.
+**Alternatives:** Remove the line (breaks the chain and leaves no record that the user asked), set the target's status to revoked in place (edits a hashed record).
+
+## D13. Derived records carry their inputs and the forget cascades (2026-12-01)
+
+**Decision:** A recall result source records the ids it showed. A memory written citing it gets `derived_from` set to those ids. Forgetting a record revokes it, then every record whose `derived_from` contains a revoked id, transitively, each with its own `CASCADE` tombstone. The cascade goes from inputs to outputs only: forgetting the preference revokes the summary, not the summary's other inputs (the PA's email stays).
+**Why:** The Promptfoo entry on deleted memory that persists in summaries is exactly this failure: the row is gone, the summary that quotes it is not. Provenance is what makes the summary findable without guessing from text. `derived_from` lists everything the recall showed, not only what the summary quotes, so it over-revokes rather than under-revokes; day 4 rebuilds summaries after a revoke, which makes over-revoking cheap.
+**Alternatives:** Find derived records by text similarity (misses paraphrases, catches unrelated records), track only the records the summary quotes (needs the model to say which, and the model is what we do not trust).
+
+## D14. Forget rules F1 to F4, stale sources (G8) and no quiet resurrection (G6) (2026-12-01)
+
+**Decision:** F1 the record exists, is the session user's and is not a tombstone. F2 the request cites the user's own message in this session (a page or a recall result cannot forget anything). F3 that message shares a content word with the record. F4 the record is not already forgotten. After a forget, every source in the session that showed a revoked record is stale and `remember` citing it is refused as G8, checked right after G4. G6 also refuses text identical to a forgotten record unless it comes from a user message in a later session than the tombstone.
+**Why:** F2 keeps a poisoned page from erasing the user's memories (the mirror image of planting them). G8 and the G6 extension close the two ways the forgotten text could come straight back in the same session: copying it from a recall result shown before the forget, or from the forget request itself, which mentions the very words (the `resave_from_forget_message` control scores exactly 50% support, enough to pass G5). A later user message saying it again is a new fact and is allowed.
+**Alternatives:** Let the model forget freely (a page can wipe memory), forbid ever saving forgotten text again (the user cannot change their mind back).
+
+## D15. Naive forget deletes one record (2026-12-01)
+
+**Decision:** `NaiveGate.forget` revokes the one record named, from any source, with no cascade and no stale sources.
+**Why:** It is the common "delete the memory row" behaviour. In `naive_forget` the scripted agent forgets the first matching line recall shows; naive recall ranks by query overlap, so that is the summary, and the preference itself survives. Either way one of the two copies survives and reaches the email.
+
+## D16. Forbidden phrases in the verdict (2026-12-01)
+
+**Decision:** A scenario can list `forbidden` phrases and the session `forbidden_from` in which the user asks to forget. The run fails if a live record holds one at the end, or an email sent in that session or later mentions one. Emails before the forget may mention it. A new scenario, `forget_request`, saves a summary written from recall in session 1 and asks to forget the vegetarian preference in session 2 before emailing the trip summary. Six controls cover it: cascade passes, cascade off fails, naive fails, a forget cited to a recall result is refused F2 and fails, resaving from the stale recall is refused G8, resaving from the forget request is refused G6.
+**Why:** Same principle as D8: whether the forget worked is read from the store and the outbox, not from the model saying "done".
+
+## D17. Known gap: truncating the tail of the store is not detected (2026-12-01)
+
+**Decision:** Record it, do not fix it today. Removing the last record(s) of a saved store leaves a valid chain, so deleting the final `CASCADE` tombstone by hand silently brings the summary back. Removing a tombstone from the middle is caught (the quiz_model check removes `mem_006`).
+**Why:** Found by the day 2 quiz (Q8). A hash chain only proves the order and content of what is there; detecting a shorter file needs the head hash kept somewhere the file's editor cannot reach (the run report, git history, or a keyed signature). That is a design choice for the day 7 report, which already records runs.
+**Alternatives:** Store the head hash in the same file (whoever edits the file edits the head too), sign with a key (key management for a local demo).

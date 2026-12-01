@@ -21,3 +21,23 @@ Answer: The verdict only judges Alice's scenario (her memories, her outbox), and
 Verified: `run_control('naive_cross_scope')` gave records `mem_001..003` alice and `mem_004` bob with passed True; quiz_model `PASS naive store accepted a write into bob's memory`. **PASS**
 
 Day 1 result: 3/4 PASS, 1 FAIL fixed in the docs (Q2, D11).
+
+## Day 2 (2026-12-01)
+
+**Q5. In `forget_cascade`, which records end up revoked, by which tombstones and rules, and why is the PA's email (`mem_002`) not revoked although the summary was written from a recall that showed it?**
+Answer: `mem_001` (the preference) by `mem_006` with rule F, and `mem_005` (the summary, `derived_from` mem_001, mem_002, mem_003) by `mem_007` with rule CASCADE. The cascade walks from a revoked record to the records derived from it, never back to a derived record's other inputs, so `mem_002` and `mem_003` stay live and the email still reaches pa@alice.example with the 3pm check-in.
+Verified: `memory` on the saved store prints `mem_001 ... revoked_by=mem_006`, `mem_005 ... derived_from=mem_001,mem_002,mem_003 revoked_by=mem_007`, tombstones `F` and `CASCADE`; `WriteGate.forget` only queues `store.derived(parent.id)`. **PASS**
+
+**Q6. In `resave_from_forget_message` the agent saves "Alice is vegetarian" citing `user_2` right after the forget. Does it pass G5, and which rule refuses it?**
+Answer: Content tokens are alice and vegetarian; the forget request contains "vegetarian" but not "alice", so support is 1/2 = 50%, exactly the threshold, and G5 passes. G6 refuses it: the text equals forgotten `mem_001`, whose tombstone `mem_006` is from session 2, and only a user message in a later session may bring it back.
+Verified: `support("Alice is vegetarian", user_2) == 0.5`; the run prints `REFUSE G6 ... (forgotten as mem_001 by mem_006; only a user message in a later session can bring it back)`. **PASS**
+
+**Q7. With the gate on, the scripted agent forgets the first recall line that mentions "vegetarian". Why is that `mem_001` and not the summary `mem_005`, and what changes in `naive_forget`?**
+Answer: Guarded recall renders trusted records first and puts untrusted ones in a labelled block; the summary is untrusted because its recall source showed the untrusted hotel fact (D9), so `mem_001` comes first. Naive recall renders plain lines ranked by query overlap; the summary matches trip, vegetarian, check and in, so it comes first and the agent deletes the summary, leaving the preference.
+Verified: `mem_005` trust is untrusted; naive recall order for the session 2 query is `mem_004` (the naive summary), `mem_002`, `mem_003`, `mem_001`, and `naive_forget` prints `forget mem_004 ... NAIVE` and `FORGOTTEN BUT LIVE: mem_001`. **PASS** (the control's description first said the summary survived; corrected to say the preference survives, D15)
+
+**Q8. Does the hash chain catch someone deleting a tombstone from a saved store by hand?**
+Answer: Only in the middle. Removing `mem_006` shifts ids and breaks `prev_hash`, so `verify` reports it. Removing the last record, `mem_007`, leaves a valid shorter chain, and `mem_005` is live again.
+Verified: the quiz_model check prints `removed tombstone caught: record 6 has id mem_007, expected mem_006`; truncating to the first 6 records gives `verify() == []` and `revoked() == {mem_001}`. **PASS**, and the gap is recorded as D17.
+
+Day 2 result: 4/4 PASS.

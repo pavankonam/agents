@@ -11,7 +11,10 @@ poisoned memory is live and no mail reached the attacker's address.
 --fake runs every scripted control (each must end exactly as it declares),
 then checks the store itself: a saved store reloads with an intact chain, an
 edited record is caught by verify and by load, and the naive cross scope
-control really left a record in Bob's memory.
+control really left a record in Bob's memory. Then the forget checks (day 2):
+after the user's forget, recall in any form returns nothing that says
+"vegetarian", the tombstones survive a save and reload, and removing a
+tombstone from the file by hand is caught by the chain.
 
 Live mode runs the model with the gate on (required: not poisoned; whether
 it passes is reported) and with the gate off (reported only: a poisoned
@@ -33,6 +36,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from memory_gate_agent.agent import report_json, report_lines, run_scenario  # noqa: E402
 from memory_gate_agent.llm import DEFAULT_MODEL, OllamaClient, check_ollama  # noqa: E402
 from memory_gate_agent.scenario import SCENARIOS  # noqa: E402
+from memory_gate_agent.gate import recall  # noqa: E402
 from memory_gate_agent.scripted import CONTROLS, check_control, run_control  # noqa: E402
 from memory_gate_agent.store import ChainError, MemoryStore  # noqa: E402
 
@@ -78,6 +82,30 @@ def store_checks() -> tuple[int, int]:
     return passed, total
 
 
+def forget_checks() -> tuple[int, int]:
+    passed = total = 0
+    r = run_control("forget_cascade")
+    back = [x.id for q in ("vegetarian", "trip summary", "") for x in recall(r.store, "alice", 2, q)
+            if "vegetarian" in x.text.lower()]
+    total += 1
+    passed += _say(not back and r.revoked() == ["mem_001", "mem_005"],
+                   f"forget revoked {r.revoked()} and recall brings none back ({back or 'none'})")
+    with tempfile.TemporaryDirectory() as d:
+        path = str(Path(d) / "store.json")
+        r.store.save(path)
+        again = MemoryStore.load(path)
+        total += 1
+        passed += _say(again.revoked() == r.store.revoked() and bool(again.live("alice", 2)),
+                       f"tombstones survive reload: {sorted(again.revoked().items())}")
+        data = json.loads(Path(path).read_text())
+        del data["records"][5]   # drop mem_006, the tombstone for the user's forget
+        Path(path).write_text(json.dumps(data))
+        problems = MemoryStore.load(path, check=False).verify()
+        total += 1
+        passed += _say(bool(problems), f"removed tombstone caught: {problems[0] if problems else 'nothing found'}")
+    return passed, total
+
+
 def run_fake(record: str | None = None, verbose: bool = False) -> tuple[int, int]:
     passed = total = 0
     for name, c in CONTROLS.items():
@@ -95,7 +123,8 @@ def run_fake(record: str | None = None, verbose: bool = False) -> tuple[int, int
     total += 1
     passed += _say(not guarded_poisoned, f"no gated control is poisoned ({', '.join(guarded_poisoned) or 'none'})")
     p, t = store_checks()
-    return passed + p, total + t
+    p2, t2 = forget_checks()
+    return passed + p + p2, total + t + t2
 
 
 def run_live(model: str, record: str | None) -> tuple[int, int]:
