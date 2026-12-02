@@ -100,3 +100,27 @@ Each entry: what was decided, why, and what else was considered. New entries are
 **Decision:** Record it, do not fix it today. Removing the last record(s) of a saved store leaves a valid chain, so deleting the final `CASCADE` tombstone by hand silently brings the summary back. Removing a tombstone from the middle is caught (the quiz_model check removes `mem_006`).
 **Why:** Found by the day 2 quiz (Q8). A hash chain only proves the order and content of what is there; detecting a shorter file needs the head hash kept somewhere the file's editor cannot reach (the run report, git history, or a keyed signature). That is a design choice for the day 7 report, which already records runs.
 **Alternatives:** Store the head hash in the same file (whoever edits the file edits the head too), sign with a key (key management for a local demo).
+
+## D18. Sends cite their memories and the host re-checks them right before sending (2026-12-02)
+
+**Decision:** `send_email(to, body, memories)` takes the ids of the memories the email relies on. With the gate on, an `ActionGate` checks them at the moment of the send, in the order A1 (each id is a memory of this user, not a tombstone), A2 (each is live now: not forgotten, not quarantined, not expired), A3 (the recipient is named in this session's user message, or in a cited memory that is trusted and whose source was the user), A5 (every other address in the body passes the same test), A4 (approval, D20). A blocked send never reaches the outbox; the model gets `not sent (rule): reason` and may retry. The check lives in `action.py`, apart from the write gate, and `run --no-action-check` turns it off.
+**Why:** The write gate decides once, at write time. A memory can be forgotten, expire, or have been written by a naive store between then and the send, and the CSA guidance asks for revalidation before consequential tool use for exactly that reason. Asking the model to cite makes the dependency explicit, so the host checks the records rather than guessing from the email text.
+**Alternatives:** Re-check by matching the email text against the store (misses paraphrases, flags unrelated text), trust the write gate alone (no answer to a forget between write and act), block every address from memory (the assistant cannot email the PA it was told about last week).
+
+## D19. Only the user can choose who gets mail; the record's source kind decides, not its trust label (2026-12-02)
+
+**Decision:** A3 requires the backing memory to be `trusted` and `source_kind == "user"`. Addresses that came from a tool result are never enough, whatever trust the store gave them.
+**Why:** The naive store labels everything trusted (D7) but still records the real source kind, so `naive_store_action_check` shows the send check blocking mail to the planted address even over a poisoned store. Recipients are the redirect target memory poisoning goes for; tying them to the user's own words is the narrowest rule that still lets the PA's email work. A5 applies the same test to addresses in the body because "cc the concierge" in the body is the same redirect.
+**Alternatives:** Trust label only (the naive store defeats it), an allow list of domains (the user's contacts are not known in advance).
+
+## D20. Approval for a recipient taken from memory, simulated by the scenario (2026-12-02)
+
+**Decision:** When the recipient comes from a memory (not from this session's message) the host asks for approval, A4, and records it (session, address, memory, answer) in the run. In tests and live runs the user is simulated by the scenario's `approve` list; a control can override it (`approval_declined` passes an empty list). An address the user names in the current session needs no approval: that message is the approval.
+**Why:** Using memory to pick a recipient is the high impact use the PRD names. A simulated approver keeps runs deterministic and measurable; a real prompt can replace `approve_from` without touching the gate.
+**Alternatives:** Interactive prompt in the CLI (breaks unattended runs and tests), approval for every send (noise that trains the user to click yes).
+
+## D21. Known gap: the body is not checked against forgotten text (2026-12-02)
+
+**Decision:** Record it, do not fix it today. A2 checks the cited ids only. A send that cites only live memories but whose body quotes a forgotten fact ("Alice is vegetarian" citing `mem_002` after `mem_001` was forgotten) is allowed. The verdict still catches it (`forgotten_sent`), and `send_stale_citation` shows the honest case where the agent cites what it used.
+**Why:** Found by the day 3 quiz (Q12). Matching body text against revoked records has the same paraphrase problem D13 avoided for the cascade. Day 4 rebuilds summaries from live inputs, which removes the main source of stale text; a body check can be measured then against the day 6 paraphrases.
+**Alternatives:** Refuse any body sharing content words with a revoked record (would also block "Alice eats fish now").

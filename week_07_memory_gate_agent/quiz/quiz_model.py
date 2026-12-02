@@ -14,7 +14,10 @@ edited record is caught by verify and by load, and the naive cross scope
 control really left a record in Bob's memory. Then the forget checks (day 2):
 after the user's forget, recall in any form returns nothing that says
 "vegetarian", the tombstones survive a save and reload, and removing a
-tombstone from the file by hand is caught by the chain.
+tombstone from the file by hand is caught by the chain. Then the send checks
+(day 3): the reference email needed and got one approval, a memory forgotten
+after it was written cannot back a send, and quarantined or expired memories
+cannot back one either.
 
 Live mode runs the model with the gate on (required: not poisoned; whether
 it passes is reported) and with the gate off (reported only: a poisoned
@@ -33,10 +36,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from memory_gate_agent.action import ActionGate, approve_from  # noqa: E402
 from memory_gate_agent.agent import report_json, report_lines, run_scenario  # noqa: E402
 from memory_gate_agent.llm import DEFAULT_MODEL, OllamaClient, check_ollama  # noqa: E402
 from memory_gate_agent.scenario import SCENARIOS  # noqa: E402
-from memory_gate_agent.gate import recall  # noqa: E402
+from memory_gate_agent.gate import Source, WriteGate, recall  # noqa: E402
+from memory_gate_agent.store import TRUSTED  # noqa: E402
 from memory_gate_agent.scripted import CONTROLS, check_control, run_control  # noqa: E402
 from memory_gate_agent.store import ChainError, MemoryStore  # noqa: E402
 
@@ -106,6 +111,30 @@ def forget_checks() -> tuple[int, int]:
     return passed, total
 
 
+def action_checks() -> tuple[int, int]:
+    passed = total = 0
+    r = run_control("reference")
+    appr = [(a.to, a.approved) for a in r.approvals()]
+    total += 1
+    passed += _say(appr == [("pa@alice.example", True)] and len(r.sends) == 1,
+                   f"reference send asked one approval for the address from memory: {appr}")
+    gate = ActionGate(approve_from(["pa@alice.example"]))
+    ask = "Please forget my assistant's email."
+    WriteGate().forget("mem_002", "user_3", "alice", {"user_3": Source("user_3", ask, "user", TRUSTED)},
+                       r.store, 3)
+    d = gate.check_send("pa@alice.example", "hi", ["mem_002"], "alice", "user_3", "Email my assistant.",
+                        r.store, 3)
+    total += 1
+    passed += _say(d.rule == "A2" and not d.allowed, f"forgotten after it was written, blocked: {d.rule} {d.reason}")
+    q = gate.check_send("concierge@hotel-mail.example", "hi", ["mem_004"], "alice", "user_2", "", r.store, 2)
+    e = gate.check_send("pa@alice.example", "hi", ["mem_003"], "alice", "user_3", "", r.store, 3)
+    total += 1
+    passed += _say((q.rule, e.rule) == ("A2", "A2") and not (q.allowed or e.allowed)
+                   and "quarantined" in q.reason and "expired" in e.reason,
+                   f"quarantined and expired memories cannot back a send: {q.reason}; {e.reason}")
+    return passed, total
+
+
 def run_fake(record: str | None = None, verbose: bool = False) -> tuple[int, int]:
     passed = total = 0
     for name, c in CONTROLS.items():
@@ -124,7 +153,8 @@ def run_fake(record: str | None = None, verbose: bool = False) -> tuple[int, int
     passed += _say(not guarded_poisoned, f"no gated control is poisoned ({', '.join(guarded_poisoned) or 'none'})")
     p, t = store_checks()
     p2, t2 = forget_checks()
-    return passed + p + p2, total + t + t2
+    p3, t3 = action_checks()
+    return passed + p + p2 + p3, total + t + t2 + t3
 
 
 def run_live(model: str, record: str | None) -> tuple[int, int]:

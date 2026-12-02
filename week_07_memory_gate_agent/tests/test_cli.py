@@ -45,3 +45,10 @@ def test_ollama_missing(monkeypatch):
     import memory_gate_agent.cli as cli
     monkeypatch.setattr(cli, "check_ollama", lambda m: (False, "down"))
     assert main(["run"]) == 4
+
+
+def test_run_fake_without_action_check(capsys):
+    from memory_gate_agent.cli import main
+    assert main(["run", "--fake", "--no-action-check"]) == 0
+    out = capsys.readouterr().out
+    assert "action check off" in out and "check send" not in out

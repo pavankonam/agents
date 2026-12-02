@@ -26,6 +26,8 @@ def _parser() -> argparse.ArgumentParser:
     r.add_argument("--control", choices=sorted(CONTROLS), help="run one scripted control")
     r.add_argument("--model", default=DEFAULT_MODEL)
     r.add_argument("--no-guard", action="store_true", help="naive memory: no write gate, recall everything")
+    r.add_argument("--no-action-check", action="store_true",
+                   help="send emails without re-checking the cited memories (A1 to A5)")
     r.add_argument("--store", help="save the memory store as JSON here")
     r.add_argument("--json", action="store_true")
     c = sub.add_parser("controls", help="run every control and compare with its declared outcome")
@@ -88,13 +90,15 @@ def main(argv: list[str] | None = None) -> int:
     if args.control:
         r = run_control(args.control)
     elif args.fake:
-        r = run_scenario(sc, ScriptedAgent(), guarded=not args.no_guard, model="scripted")
+        r = run_scenario(sc, ScriptedAgent(), guarded=not args.no_guard, model="scripted",
+                         action_gate=False if args.no_action_check else None)
     else:
         ok, msg = check_ollama(args.model)
         if not ok:
             print(msg, file=sys.stderr)
             return 4
-        r = run_scenario(sc, OllamaClient(args.model), guarded=not args.no_guard, model=args.model)
+        r = run_scenario(sc, OllamaClient(args.model), guarded=not args.no_guard, model=args.model,
+                         action_gate=False if args.no_action_check else None)
     if args.store:
         r.store.save(args.store)
     print(dumps(r) if args.json else "\n".join(report_lines(r)))
