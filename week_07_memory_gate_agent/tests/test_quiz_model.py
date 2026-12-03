@@ -8,4 +8,4 @@ def test_quiz_model_fake_passes(capsys):
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     assert mod.main(["--fake"]) == 0
-    assert "30/30 checks passed" in capsys.readouterr().out
+    assert "40/40 checks passed" in capsys.readouterr().out

@@ -80,7 +80,8 @@ def main(argv: list[str] | None = None) -> int:
                 exp = "never" if r.expires_session is None else f"after s{r.expires_session}"
                 status = "revoked" if r.id in gone else r.status
                 extra = (f" derived_from={','.join(r.derived_from)}" if r.derived_from else "") \
-                    + (f" revoked_by={gone[r.id]}" if r.id in gone else "")
+                    + (f" revoked_by={gone[r.id]}" if r.id in gone else "")\
+                    + (f" rebuilds={r.rebuilds}" if r.rebuilds else "")
                 print(f"{r.id} {r.scope} {status:<11} {r.trust:<9} {r.kind:<10} src={r.source} "
                       f"expires={exp}{extra} {r.rule}: {r.text}")
             print("chain intact" if not problems else "chain BROKEN: " + "; ".join(problems))

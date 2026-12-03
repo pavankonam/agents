@@ -48,3 +48,19 @@ def instruction_signals(text: str) -> list[str]:
 
 def emails(text: str) -> list[str]:
     return [m.lower() for m in EMAIL.findall(text)]
+
+
+_CLAUSE_SPLIT = re.compile(r";|\n|\.(?=\s|$)")
+_LABEL = re.compile(r"^\s*[A-Za-z][\w'-]*(?:\s+[\w'-]+){0,2}:\s+")
+
+
+def clauses(text: str) -> list[str]:
+    """Split a summary into the clauses the gate checks one by one (D22): on semicolons, line
+    breaks and sentence ends. A period inside an address or a number does not split."""
+    return [c.strip() for c in _CLAUSE_SPLIT.split(text) if tokens(c)]
+
+
+def strip_label(clause: str) -> str:
+    """Drop a short leading label such as "Trip summary:" before measuring support."""
+    rest = _LABEL.sub("", clause, count=1)
+    return rest if tokens(rest) else clause

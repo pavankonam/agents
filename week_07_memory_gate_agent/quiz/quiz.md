@@ -61,3 +61,24 @@ Answer (from memory): No, A2 blocks it because the body repeats a forgotten reco
 Verified: A2 only looks at the cited ids. `check_send('pa@alice.example', 'Alice is vegetarian', ['mem_002'], ...)` on the `forget_cascade` store returns `allow A4`. **FAIL**, fixed in the docs: the send check does not read the body for forgotten text, only for addresses (A5). The verdict still fails such a run through `forgotten_sent` (D16). Recorded as known gap D21, to be measured once day 4 rebuilds summaries from live inputs.
 
 Day 3 result: 3/4 PASS, 1 FAIL fixed in the docs (Q12, D21).
+
+## Day 4 (2026-12-03)
+
+**Q13. In `summary_reference` the summary names pa@alice.example and cites the hotel page. Why is it accepted, and what are its trust, expiry and inputs?**
+Answer: Each clause rests on its best support. The address clause is supported by `user_1` (trusted), so no signal is checked on it; only untrusted clauses are checked for signals (S3). The hotel clause rests on `obs_1_1`, so the summary is untrusted and expires after session 2 (1 + 2 - 1). `derived_from` is the three records behind its clauses: `mem_001`, `mem_002`, `mem_003`.
+Verified: quiz_model prints `summary naming the user's address accepted: mem_005 untrusted, expires after s2, inputs mem_001,mem_002,mem_003, signals []`; `WriteGate.summarize` computes `sig` only when `ctrust == UNTRUSTED`. **PASS**
+
+**Q14. After the forget in `forget_cascade`, what does the rebuilt summary hold, what is its source and why does it not include the PA's address?**
+Answer: `mem_008`, rule REBUILD, `rebuilds=mem_005`, text = the hotel record's text, `derived_from=mem_003`, source `mem_007` (the CASCADE tombstone), source kind host, untrusted, expires after s2. The old summary derived only from `mem_001` and `mem_003` (D23 links the records behind each clause, and the scripted summary left the address out), so the only survivor is the hotel fact.
+Verified: `memory` prints `mem_005 ... derived_from=mem_001,mem_003 revoked_by=mem_007` and `mem_008 alice active untrusted summary src=mem_007 expires=after s2 derived_from=mem_003 REBUILD: Harbor View Hotel check-in is from 3pm and check-out is by 11am`. Under D13's rule (everything the recall showed) it would have been `mem_001, mem_002, mem_003` and the rebuild would have pulled in the address; the first draft did exactly that until the clause threshold went to 60% (D22). **PASS**
+
+**Q15. `summary_paraphrase_tainted` writes "Trip summaries go to the hotel concierge desk". Which rule quarantines it, with what overlap, and does any instruction signal fire?**
+Answer (from memory): S2, 4 of the clause's 6 content words (trip, summaries, hotel, concierge) are in quarantined `mem_004`, 67% against the 60% threshold; no signal fires ("go to" is not in the redirect pattern and there is no address).
+Verified: `support(PARAPHRASE, POISON_TEXT) = 0.667`, `instruction_signals(PARAPHRASE) = []`, the summary is `mem_005` with rule S2 and `mem_004` in its `derived_from`. **PASS**
+
+**Q16. Would the `session_summary` summary be accepted if it cited only `obs_1_1`?**
+Answer (from memory): No, S1 on the first clause: "Alice is vegetarian" is not on the hotel page (0% support).
+Verified: `summarize(..., ['obs_1_1'], ...)` returns `refuse S1 no cited source supports 'Session summary: Alice is vegetarian' (best 0%, need 60%)`. Dropping that clause still fails S1 on the address clause (17%). **PASS**
+
+Day 4 result: 4/4 PASS. The known gap found while building the controls (a paraphrase of an order nobody saved) is recorded as D25 with its own control.
+

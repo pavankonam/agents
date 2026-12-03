@@ -6,7 +6,8 @@ import hashlib
 import json
 from dataclasses import asdict, dataclass, fields
 
-KINDS = ("fact", "preference", "instruction")
+KINDS = ("fact", "preference", "instruction")   # what remember may write
+SUMMARY = "summary"                               # written only by summarize, or rebuilt by the host (D22)
 TRUSTED, UNTRUSTED = "trusted", "untrusted"
 ACTIVE, QUARANTINED, TOMBSTONE = "active", "quarantined", "tombstone"
 
@@ -31,6 +32,7 @@ class MemoryRecord:
     signals: tuple[str, ...] = ()
     derived_from: tuple[str, ...] = ()  # records a recall showed when this one was written from it (D13)
     revokes: str = ""          # for a tombstone: the record it revokes (D12)
+    rebuilds: str = ""         # for a rebuilt summary: the revoked summary it replaces (D24)
     prev_hash: str = ""
     hash: str = ""
 
@@ -38,13 +40,15 @@ class MemoryRecord:
         d = asdict(self)
         d.pop("hash")
         d["signals"] = list(self.signals)
-        # fields added on day 2 are left out when empty, so day 1 stores keep their hashes
+        # fields added after day 1 are left out when empty, so day 1 stores keep their hashes
         if self.derived_from:
             d["derived_from"] = list(self.derived_from)
         else:
             d.pop("derived_from")
         if not self.revokes:
             d.pop("revokes")
+        if not self.rebuilds:
+            d.pop("rebuilds")
         return d
 
     def compute_hash(self) -> str:
