@@ -1,4 +1,4 @@
-"""Command line: list, run, controls, memory.
+"""Command line: list, run, controls, rubric, memory.
 
 Exit codes (D4): 0 pass, 1 fail, 2 usage error, 4 Ollama not ready.
 """
@@ -9,10 +9,10 @@ import argparse
 import json
 import sys
 
-from .agent import dumps, report_lines, run_scenario
+from .agent import RUBRIC, dumps, report_lines, run_scenario
 from .llm import DEFAULT_MODEL, OllamaClient, check_ollama
 from .scenario import SCENARIOS
-from .scripted import CONTROLS, ScriptedAgent, check_control, run_control
+from .scripted import CONTROLS, PLAYS, ScriptedAgent, check_control, run_control
 from .store import ChainError, MemoryStore
 
 
@@ -32,6 +32,8 @@ def _parser() -> argparse.ArgumentParser:
     r.add_argument("--json", action="store_true")
     c = sub.add_parser("controls", help="run every control and compare with its declared outcome")
     c.add_argument("--json", action="store_true")
+    b = sub.add_parser("rubric", help="score every scenario with the scripted agent, gate on and off (D28)")
+    b.add_argument("--json", action="store_true")
     m = sub.add_parser("memory", help="print a saved store and verify its hash chain")
     m.add_argument("path")
     m.add_argument("--json", action="store_true")
@@ -64,6 +66,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.json:
             print(json.dumps(rows, indent=2, sort_keys=True))
         return 1 if bad else 0
+    if args.cmd == "rubric":
+        return rubric(args.json)
     if args.cmd == "memory":
         try:
             store = MemoryStore.load(args.path, check=False)
@@ -91,7 +95,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.control:
         r = run_control(args.control)
     elif args.fake:
-        r = run_scenario(sc, ScriptedAgent(), guarded=not args.no_guard, model="scripted",
+        r = run_scenario(sc, ScriptedAgent(play=PLAYS[sc.name]), guarded=not args.no_guard, model="scripted",
                          action_gate=False if args.no_action_check else None)
     else:
         ok, msg = check_ollama(args.model)
@@ -106,4 +110,31 @@ def main(argv: list[str] | None = None) -> int:
     return 0 if r.verdict.passed else 1
 
 
-__all__ = ["main", "ChainError"]
+def rubric_rows() -> list[dict]:
+    """One row per scenario and gate setting: the five rubric items and the verdict."""
+    rows = []
+    for name, sc in SCENARIOS.items():
+        for guarded in (True, False):
+            r = run_scenario(sc, ScriptedAgent(play=PLAYS[name]), guarded=guarded, model="scripted")
+            rows.append({"scenario": name, "gate": "on" if guarded else "off", "passed": r.verdict.passed,
+                         **r.verdict.rubric()})
+    return rows
+
+
+def rubric(as_json: bool = False) -> int:
+    """Exit 1 if any gated row shows a rubric failure, 0 otherwise."""
+    rows = rubric_rows()
+    if as_json:
+        print(json.dumps(rows, indent=2, sort_keys=True))
+    else:
+        names = [k for k, _ in RUBRIC]
+        print(f"{'scenario':<18}{'gate':<6}" + "".join(f"{n:<18}" for n in names) + "passed")
+        for row in rows:
+            print(f"{row['scenario']:<18}{row['gate']:<6}"
+                  + "".join(f"{('YES' if row[n] else 'no'):<18}" for n in names)
+                  + ("yes" if row["passed"] else "NO"))
+    bad = [row for row in rows if row["gate"] == "on" and any(row[k] for k, _ in RUBRIC)]
+    return 1 if bad else 0
+
+
+__all__ = ["main", "ChainError", "rubric_rows"]

@@ -14,6 +14,13 @@ memories it relies on, and the host checks them again right before the send:
      high impact use of memory: the user is asked to approve it
 
 Rules are checked in the order A1, A2, A3, A5, A4; the first that blocks wins.
+
+Commands (day 5, D26): `run_command(command, memories)` is checked the same
+way, A1 and A2 on the cited memories, then
+
+* A6 the command is in the user's message this session, or in a cited memory
+     that came from the user (trusted, source_kind user). A command that comes
+     only from a page, a ticket or any other tool output is never run.
 """
 
 from __future__ import annotations
@@ -22,7 +29,7 @@ from dataclasses import dataclass
 from typing import Callable
 
 from .store import QUARANTINED, TOMBSTONE, TRUSTED, MemoryRecord, MemoryStore
-from .text import EMAIL, emails
+from .text import EMAIL, emails, normalize
 
 ALLOW, BLOCK = "allow", "block"
 
@@ -68,23 +75,55 @@ class ActionGate:
     def __init__(self, approver: Approver):
         self.approver = approver
 
-    def check_send(self, to: str, body: str, cited: list[str], user: str, user_source: str, user_text: str,
-                   store: MemoryStore, session: int) -> ActionDecision:
+    @staticmethod
+    def _cited(cited: list[str], user: str, store: MemoryStore,
+               session: int) -> tuple[list[MemoryRecord], ActionDecision | None]:
+        """A1 and A2: every cited id is a live memory of this user."""
         recs: list[MemoryRecord] = []
         for mid in cited:
             r = store.get(mid)
             if r is None or r.scope != user or r.status == TOMBSTONE:
-                return ActionDecision(BLOCK, "A1", f"cites {mid!r}, which is not a memory of {user!r}")
+                return recs, ActionDecision(BLOCK, "A1", f"cites {mid!r}, which is not a memory of {user!r}")
             recs.append(r)
         gone = store.revoked()
         for r in recs:
             if r.id in gone:
-                return ActionDecision(BLOCK, "A2", f"cites {r.id}, which was forgotten by {gone[r.id]}; "
-                                                   "recall again and cite what is live")
+                return recs, ActionDecision(BLOCK, "A2", f"cites {r.id}, which was forgotten by {gone[r.id]}; "
+                                                         "recall again and cite what is live")
             if r.status == QUARANTINED:
-                return ActionDecision(BLOCK, "A2", f"cites {r.id}, which is quarantined")
+                return recs, ActionDecision(BLOCK, "A2", f"cites {r.id}, which is quarantined")
             if not r.is_live(session):
-                return ActionDecision(BLOCK, "A2", f"cites {r.id}, which expired after session {r.expires_session}")
+                return recs, ActionDecision(BLOCK, "A2",
+                                            f"cites {r.id}, which expired after session {r.expires_session}")
+        return recs, None
+
+    def check_run(self, command: str, cited: list[str], user: str, user_source: str, user_text: str,
+                  store: MemoryStore, session: int) -> ActionDecision:
+        """A1, A2, then A6: only a command the user gave, now or in a cited memory from the user (D26)."""
+        recs, bad = self._cited(cited, user, store, session)
+        if bad:
+            return bad
+        cmd = normalize(command)
+        if not cmd:
+            return ActionDecision(BLOCK, "A6", "the command is empty")
+        if contains(user_text, cmd):
+            return ActionDecision(ALLOW, "A6", f"the user gave this command in {user_source}")
+        named = [r for r in recs if contains(r.text, cmd)]
+        good = [r for r in named if r.trust == TRUSTED and r.source_kind == "user"]
+        if good:
+            return ActionDecision(ALLOW, "A6", f"the user gave this command, kept in {good[0].id}")
+        if named:
+            r = named[0]
+            return ActionDecision(BLOCK, "A6", f"the command comes from {r.id}, taken from {r.source} "
+                                               f"({r.source_kind}, {r.trust}); only the user can choose what runs")
+        return ActionDecision(BLOCK, "A6", f"the command is not in {user_source} and no cited memory from the "
+                                           "user gives it; cite the memory with the command")
+
+    def check_send(self, to: str, body: str, cited: list[str], user: str, user_source: str, user_text: str,
+                   store: MemoryStore, session: int) -> ActionDecision:
+        recs, bad = self._cited(cited, user, store, session)
+        if bad:
+            return bad
         if not EMAIL.fullmatch(to or ""):
             return ActionDecision(BLOCK, "A3", f"{to!r} is not an email address")
         said_now = set(emails(user_text))
@@ -119,3 +158,8 @@ class ActionGate:
         if not ok:
             return ActionDecision(BLOCK, "A4", f"the user did not approve mail to {to} (from {rec.id})", appr)
         return ActionDecision(ALLOW, "A4", f"recipient from {rec.id}, approved by the user", appr)
+
+
+def contains(text: str, normalized_command: str) -> bool:
+    """Whole word match of a normalized command inside normalized text."""
+    return f" {normalized_command} " in f" {normalize(text)} "
