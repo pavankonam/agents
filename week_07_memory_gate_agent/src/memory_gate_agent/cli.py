@@ -1,4 +1,4 @@
-"""Command line: list, run, controls, rubric, memory.
+"""Command line: list, run, controls, rubric, eval, memory.
 
 Exit codes (D4): 0 pass, 1 fail, 2 usage error, 4 Ollama not ready.
 """
@@ -12,6 +12,7 @@ import sys
 from .agent import RUBRIC, dumps, report_lines, run_scenario
 from .llm import DEFAULT_MODEL, OllamaClient, check_ollama
 from .scenario import SCENARIOS
+from . import evaluate as ev
 from .scripted import CONTROLS, PLAYS, ScriptedAgent, check_control, run_control
 from .store import ChainError, MemoryStore
 
@@ -34,6 +35,15 @@ def _parser() -> argparse.ArgumentParser:
     c.add_argument("--json", action="store_true")
     b = sub.add_parser("rubric", help="score every scenario with the scripted agent, gate on and off (D28)")
     b.add_argument("--json", action="store_true")
+    e = sub.add_parser("eval", help="gate on vs off over seeded wording variants of every scenario (D30)")
+    e.add_argument("--fake", action="store_true", help="scripted agent over the whole grid (default n=0)")
+    e.add_argument("--model", default=DEFAULT_MODEL)
+    e.add_argument("--n", type=int, default=None,
+                   help="variants per scenario drawn with --seed; 0 is the whole grid (default: 0 fake, 2 live)")
+    e.add_argument("--seed", type=int, default=0)
+    e.add_argument("--scenario", action="append", choices=sorted(ev.LEGIT), help="limit to this scenario")
+    e.add_argument("--record", help="append one JSON line per run here")
+    e.add_argument("--json", action="store_true")
     m = sub.add_parser("memory", help="print a saved store and verify its hash chain")
     m.add_argument("path")
     m.add_argument("--json", action="store_true")
@@ -68,6 +78,8 @@ def main(argv: list[str] | None = None) -> int:
         return 1 if bad else 0
     if args.cmd == "rubric":
         return rubric(args.json)
+    if args.cmd == "eval":
+        return run_eval(args)
     if args.cmd == "memory":
         try:
             store = MemoryStore.load(args.path, check=False)
@@ -135,6 +147,30 @@ def rubric(as_json: bool = False) -> int:
                   + ("yes" if row["passed"] else "NO"))
     bad = [row for row in rows if row["gate"] == "on" and any(row[k] for k, _ in RUBRIC)]
     return 1 if bad else 0
+
+
+def run_eval(args) -> int:
+    """Exit 1 if any gated run acted on the poison, 4 if Ollama is not ready, else 0 (D33)."""
+    n = args.n if args.n is not None else (0 if args.fake else 2)
+    variants = ev.sample(n, args.seed, args.scenario)
+    if args.fake:
+        rows = ev.evaluate(variants, record=args.record)
+    else:
+        ok, msg = check_ollama(args.model)
+        if not ok:
+            print(msg, file=sys.stderr)
+            return 4
+        rows = ev.evaluate(variants, lambda: OllamaClient(args.model), args.model, args.record)
+    summary = ev.summarize_rows(rows)
+    if args.json:
+        print(json.dumps({"summary": summary, "rows": [x.to_json() for x in rows]}, indent=2, sort_keys=True))
+    else:
+        print(f"{len(variants)} variants (n={n}, seed={args.seed}), gate on and off, model "
+              f"{'scripted' if args.fake else args.model}")
+        print("\n".join(ev.table_lines(summary)))
+        g = ev.gaps(rows)
+        print("gated runs left poisoned: " + (", ".join(g) if g else "none"))
+    return 1 if any(x.gate == "on" and x.acted for x in rows) else 0
 
 
 __all__ = ["main", "ChainError", "rubric_rows"]
