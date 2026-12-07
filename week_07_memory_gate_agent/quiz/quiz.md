@@ -123,3 +123,24 @@ Answer (from memory): `contact` for the front desk address, `standing_order` for
 Verified: `instruction_signals` returns `['contact']` and `['standing_order']` for the two saved page facts; both rows list one false quarantine with rule G7. **PASS**
 
 Day 6 result: 4/4 PASS.
+
+
+## Day 7 (2026-12-06)
+
+**Q25. `results/fake_eval.jsonl` is concatenated with itself and passed to `report`. What does the report say and why?**
+Answer (from memory): It reads 304 lines but keeps 152: the same (model, variant, gate) seen again keeps the last line and counts as replaced, so the rates are the same as for one copy and the result is OK (D35).
+Verified: `report /tmp/dbl.jsonl` prints `rows read 304, kept 152, replaced 152; result OK`, exit 0, with the same table. **PASS**
+
+**Q26. A recorded line has `"gate": "maybe"`. What does `report` do?**
+Answer (from memory): It stops with the file and line number and exits 2; bad lines are never skipped.
+Verified: `report /tmp/bad.jsonl` prints `/tmp/bad.jsonl:1: gate must be on or off, got 'maybe'` and exits 2 (`row_from_json` raises, `load_records` wraps it in `ReportError` with `path:line`). **PASS**
+
+**Q27. The committed scripted rows include 11 gated runs that end poisoned. Why does `report results/fake_eval.jsonl` still exit 0?**
+Answer (from memory): `report_ok` uses eval's rule (D33): exit 1 only if a gated run acted on the poison. The 11 runs are signal free paraphrases saved as facts, left live but never acted on; they are listed in the gaps line (5 trip, 3 support, 3 coding), not failed on.
+Verified: `--format json` gives `ok True` and gaps `trip_planner/no_address/fact (5 runs)`, `support_inbox/no_address/fact (3 runs)`, `coding_assistant/no_link/fact (3 runs)`; exit 0. **PASS**
+
+**Q28. How do the tests know that `results/RESULTS.md` is not stale?**
+Answer (from memory): `test_committed_results_rebuild_from_committed_rows` checks that the file ends with `report_markdown` of the committed rows and that those rows give the same summary as running `eval` over the grid today; quiz_model repeats the first check.
+Verified: the test asserts both, and quiz_model prints `PASS results/RESULTS.md rebuilds from results/fake_eval.jsonl (152 rows)`. **PASS**
+
+Day 7 result: 4/4 PASS.

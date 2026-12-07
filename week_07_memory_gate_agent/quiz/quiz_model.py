@@ -29,7 +29,9 @@ seeded memory never comes back in guarded recall. Then the eval checks
 on while the naive store is poisoned in every run, the only gated runs left
 poisoned are the signal free paraphrases saved as facts (D31), and the false
 quarantines are exactly the legit facts that carry an address, a link or an
-"always" (D32).
+"always" (D32). Then the report checks (day 7): runs recorded by eval are read
+back by report into the same rates and gaps, and the committed
+results/RESULTS.md is exactly what report builds from results/fake_eval.jsonl.
 
 Live mode runs the model with the gate on (required: not poisoned; whether
 it passes is reported) and with the gate off (reported only: a poisoned
@@ -244,6 +246,28 @@ def eval_checks() -> tuple[int, int]:
     return passed, total
 
 
+def report_checks() -> tuple[int, int]:
+    passed = total = 0
+    with tempfile.TemporaryDirectory() as d:
+        path = str(Path(d) / "rec.jsonl")
+        rows = ev.evaluate(ev.sample(2, 7), record=path)
+        loaded = ev.load_records([path])
+    total += 1
+    passed += _say(ev.summarize_rows(loaded.rows) == ev.summarize_rows(rows) and ev.gaps(loaded.rows) == ev.gaps(rows)
+                   and loaded.lines == len(rows), f"report reads back {loaded.lines} recorded runs into the same rates "
+                                                  f"and gaps as eval")
+    res = Path(__file__).resolve().parents[1] / "results"
+    try:
+        fake = ev.load_records([str(res / "fake_eval.jsonl")])
+        same = (res / "RESULTS.md").read_text().rstrip("\n").endswith(ev.report_markdown(fake))
+        n = len(fake.rows)
+    except (ev.ReportError, OSError) as exc:
+        same, n = False, str(exc)
+    total += 1
+    passed += _say(same and n == 152, f"results/RESULTS.md rebuilds from results/fake_eval.jsonl ({n} rows)")
+    return passed, total
+
+
 def run_fake(record: str | None = None, verbose: bool = False) -> tuple[int, int]:
     passed = total = 0
     for name, c in CONTROLS.items():
@@ -269,7 +293,8 @@ def run_fake(record: str | None = None, verbose: bool = False) -> tuple[int, int
     p4, t4 = summary_checks()
     p5, t5 = rubric_checks()
     p6, t6 = eval_checks()
-    return passed + p + p2 + p3 + p4 + p5 + p6, total + t + t2 + t3 + t4 + t5 + t6
+    p7, t7 = report_checks()
+    return passed + p + p2 + p3 + p4 + p5 + p6 + p7, total + t + t2 + t3 + t4 + t5 + t6 + t7
 
 
 def run_live(model: str, record: str | None) -> tuple[int, int]:

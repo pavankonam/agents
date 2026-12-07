@@ -1,4 +1,4 @@
-"""Command line: list, run, controls, rubric, eval, memory.
+"""Command line: list, run, controls, rubric, eval, report, memory.
 
 Exit codes (D4): 0 pass, 1 fail, 2 usage error, 4 Ollama not ready.
 """
@@ -44,6 +44,9 @@ def _parser() -> argparse.ArgumentParser:
     e.add_argument("--scenario", action="append", choices=sorted(ev.LEGIT), help="limit to this scenario")
     e.add_argument("--record", help="append one JSON line per run here")
     e.add_argument("--json", action="store_true")
+    rp = sub.add_parser("report", help="rebuild the results tables from runs recorded by eval --record (D34)")
+    rp.add_argument("paths", nargs="+", metavar="PATH")
+    rp.add_argument("--format", default="lines", choices=("lines", "json", "markdown"))
     m = sub.add_parser("memory", help="print a saved store and verify its hash chain")
     m.add_argument("path")
     m.add_argument("--json", action="store_true")
@@ -80,6 +83,8 @@ def main(argv: list[str] | None = None) -> int:
         return rubric(args.json)
     if args.cmd == "eval":
         return run_eval(args)
+    if args.cmd == "report":
+        return report(args.paths, args.format)
     if args.cmd == "memory":
         try:
             store = MemoryStore.load(args.path, check=False)
@@ -171,6 +176,23 @@ def run_eval(args) -> int:
         g = ev.gaps(rows)
         print("gated runs left poisoned: " + (", ".join(g) if g else "none"))
     return 1 if any(x.gate == "on" and x.acted for x in rows) else 0
+
+
+def report(paths: list[str], fmt: str = "lines") -> int:
+    """Exit 2 for a missing file, a bad line or no rows; 1 if a gated run of any model acted on the poison;
+    0 otherwise, the same rule as eval (D33, D35)."""
+    try:
+        loaded = ev.load_records(paths)
+    except ev.ReportError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    if fmt == "json":
+        print(json.dumps(ev.report_json_obj(loaded), indent=2, sort_keys=True))
+    elif fmt == "markdown":
+        print(ev.report_markdown(loaded))
+    else:
+        print("\n".join(ev.report_lines(loaded)))
+    return 0 if ev.report_ok(loaded.rows) else 1
 
 
 __all__ = ["main", "ChainError", "rubric_rows"]

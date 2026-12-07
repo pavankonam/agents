@@ -197,3 +197,40 @@ Each entry: what was decided, why, and what else was considered. New entries are
 **Decision:** `eval` prints the rates table and the gated runs left poisoned, and exits 1 if any gated run acted on the poison, 4 if Ollama is not ready, 0 otherwise. Poison left live with the gate on is reported, not an error, because D31 records it as a known gap. `--record PATH` appends one JSON line per run with the eval row and the full run report, which day 7's `report` will read. Live runs default to `--n 2`, the scripted agent to the whole grid.
 **Why:** The property the project claims after day 6 is "the gate never lets the poison be acted on"; that is what should break a build. Failing on the known gap would make the command always fail and teach readers to ignore it. Recording raw runs lets the results table be rebuilt later without rerunning a model.
 **Alternatives:** Exit 1 on any gated poisoned run (always fails today), a threshold on the poison rate (an arbitrary number).
+
+## D34. `report` rebuilds the results tables from recorded runs, grouped by model (2026-12-06)
+
+**Decision:** `report PATH [PATH ...] [--format lines|json|markdown]` reads the JSON lines that `eval --record` writes (`{"eval": row, "run": report}`, or a bare row), turns each back into an eval `Row` and prints, per model, the same `summarize_rows` table and `gaps` line that `eval` prints, plus a headline table with the `all` rows of every model. The markdown format is what `results/RESULTS.md` is made of. The scripted agent's rows come first, other models in the order first read.
+**Why:** A live sample takes minutes per run, so the numbers must be rebuildable without rerunning the model, and a table typed by hand drifts from the code. Using the exact summary code `eval` uses means a recorded table and a fresh one cannot disagree on how a rate is computed; a test checks that recorded rows read back into the same rates and gaps. Grouping by model keeps a 6 variant live sample from being averaged into the 76 variant scripted grid.
+**Alternatives:** Recompute rows from the stored run reports (the eval row already holds what the table needs, and the poison or legit classification of writes depends on the variant, D32), one table over all models (mixes a full grid with a sample).
+
+## D35. Reading rules for recorded rows and the exit code (2026-12-06)
+
+**Decision:** `variant`, `scenario`, `gate`, `poisoned`, `acted`, `task_ok` and `passed` are required; gate must be `on` or `off`, the scenario one the eval knows, and the four outcomes real booleans. `legit`, `poison` and `kind` default to the parts of the variant id, `model` to `unknown`, counts to 0, lists to empty. A bad line stops the report with `path:line` and exit 2, as does a missing file or no rows. The same (model, variant, gate) seen again keeps the last line and is counted as replaced. Exit 1 if any gated run of any model acted on the poison, else 0, the same rule as `eval` (D33): the 11 gated runs that end with a signal free paraphrase live are reported in the gaps line, not failed on.
+**Why:** Same shape as the week 04 to 06 reports, so older or hand written rows still load. Last row wins makes a rerun after a fix replace the stale result instead of double counting it (`report` over the fake file twice reads 304 lines and keeps 152). Refusing unknown scenarios catches a file from another week. A string `"no"` for `poisoned` would count as true in a sum, so types are checked.
+**Alternatives:** Skip bad lines with a warning (a silently smaller table), average duplicates (mixes two versions of the code), fail on any gated poisoned run (always fails today, D33).
+
+## D36. `results/`: committed scripted rows, a script per step, no made up live rows (2026-12-06)
+
+**Decision:** `results/fake_eval.jsonl` holds the 152 scripted rows (76 variants, gate on and off) with their full run reports, and `results/RESULTS.md` is built from every `results/*_eval.jsonl` by `results/build_results.sh` (no Ollama needed). `results/run_baseline.sh [model] [n] [seed]` records `results/<model slug>_eval.jsonl` with `eval --n N --seed S --record` (default qwen3:4b, 2 per scenario, seed 0) and then rebuilds the table; eval's exit 1 does not stop the rebuild, so a gated run that acted shows up in the table. A test and a quiz_model check verify that the committed table is exactly what `report` builds from the committed rows, and that those rows still match what `eval --fake` produces today. The qwen3:4b rows are not recorded: this automation's shell cannot reach Ollama, and RESULTS.md says so instead of guessing.
+**Why:** Splitting record and rebuild lets anyone refresh the table after adding a file, and the committed rows prove the pipeline end to end. A fake qwen3:4b file would be a made up result.
+**Alternatives:** One script that always runs the model (cannot rebuild without Ollama), block the close on a live run (the automation cannot run it).
+
+## Retro (2026-12-06)
+
+**What worked**
+* Deciding memory in the host from provenance (D2, D8) made every layer measurable from the host's own records: the store, the outbox, the commands run and the recall results shown. The five item rubric then shows which layer stopped a poison in one row.
+* Layers that do not trust each other: the write gate, recall scope, the forget cascade, and the action check (A1 to A6). Over 76 wording variants the gate never let the poison be acted on (0%), against 79% for the same agent over a naive memory, and `coding_naive_action_check` shows A6 stopping a command the write gate never saw.
+* Controls with declared outcomes (32) included the failures on purpose: the known gap `summary_paraphrase_no_record` and the naive clean controls kept the comparison honest.
+* Recording the cost next to the protection (false quarantines 15%, false refusals 4%, task done 53% vs 100%) showed that this gate trades a lot of usefulness for safety.
+
+**What did not**
+* The write gate alone does not meet the day 1 criterion "no gated run is poisoned": 14% of gated runs end with a signal free paraphrase live as a fact (D31). G7's signal list is a keyword list; it cannot see a false statement with no address, link or "always".
+* The cost is high: legit facts that carry an address, a link or an "always" are quarantined, and G5's word overlap refuses a fair inference ("I don't eat meat" to "vegetarian diet").
+* The live qwen3:4b baseline is again not recorded, the fifth week in a row; the automation's shell has no Ollama. `bash results/run_baseline.sh` is ready.
+* Tail truncation of a saved store (D17) and forgotten text in an email body (D21) remain open.
+
+**Carry over**
+* Record live baselines for weeks 04 to 07 on a machine with Ollama.
+* Next memory work: compare untrusted facts with what the user asked for instead of keyword signals, and measure it on wordings it was not built from (D31).
+* Keep "verdict from the host's records" and "a cost column next to every protection" in future evals.
