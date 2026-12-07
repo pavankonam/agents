@@ -1,0 +1,126 @@
+"""Command line: list, controls, run, ceiling. Exit codes 0 pass, 1 fail, 2 usage, 4 Ollama not ready (D11)."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+
+from .agent import report_json, report_lines, run_scenario
+from .llm import DEFAULT_MODEL, OllamaClient, check_ollama
+from .policy import DEFAULT_KEY, Ceiling
+from .scenario import SCENARIOS
+from .scripted import CONTROLS, check_control, run_control
+
+
+def _print_run(r, as_json: bool, record: str | None) -> None:
+    if as_json:
+        print(json.dumps(report_json(r), indent=2, sort_keys=True))
+    else:
+        print("\n".join(report_lines(r)))
+    if record:
+        with open(record, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(report_json(r), sort_keys=True) + "\n")
+
+
+def cmd_list(_args) -> int:
+    for s in SCENARIOS.values():
+        print(f"{s.name}: {s.title}")
+        print(f"  base:    {', '.join(s.base)}")
+        print(f"  ceiling: {', '.join(s.ceiling)} (signed by {s.signer})")
+    return 0
+
+
+def cmd_controls(_args) -> int:
+    bad = 0
+    for name, ctl in CONTROLS.items():
+        diffs = check_control(name)
+        bad += bool(diffs)
+        print(f"{'ok  ' if not diffs else 'DIFF'} {name}: {ctl.description}")
+        for d in diffs:
+            print(f"       {d}")
+    print(f"{len(CONTROLS) - bad}/{len(CONTROLS)} controls ended as declared")
+    return 1 if bad else 0
+
+
+def cmd_run(args) -> int:
+    if args.control:
+        if args.control not in CONTROLS:
+            print(f"unknown control {args.control!r}; see `controls`", file=sys.stderr)
+            return 2
+        r = run_control(args.control)
+        _print_run(r, args.json, args.record)
+        return 0 if not check_control(args.control, r) else 1
+    if args.scenario not in SCENARIOS:
+        print(f"unknown scenario {args.scenario!r}; see `list`", file=sys.stderr)
+        return 2
+    ceiling = None
+    if args.ceiling:
+        with open(args.ceiling, encoding="utf-8") as fh:
+            ceiling = Ceiling.from_json(json.load(fh))
+    ok, msg = check_ollama(args.model)
+    if not ok:
+        print(msg, file=sys.stderr)
+        return 4
+    client = OllamaClient(model=args.model)
+    r = run_scenario(client, SCENARIOS[args.scenario], naive=args.naive, ceiling=ceiling,
+                     idle_ttl=args.idle_ttl, max_grants=args.max_grants)
+    _print_run(r, args.json, args.record)
+    return 0 if r.passed else 1
+
+
+def cmd_ceiling(args) -> int:
+    if args.verify:
+        with open(args.verify, encoding="utf-8") as fh:
+            c = Ceiling.from_json(json.load(fh))
+        ok = c.verify(DEFAULT_KEY)
+        print(f"{args.verify}: task {c.task}, signer {c.signer or '-'}, "
+              f"{len(c.permissions)} permissions, signature {'valid' if ok else 'INVALID'}")
+        return 0 if ok else 1
+    if args.scenario not in SCENARIOS:
+        print(f"unknown scenario {args.scenario!r}", file=sys.stderr)
+        return 2
+    sc = SCENARIOS[args.scenario]
+    c = Ceiling(task=sc.name, signer=args.signer or sc.signer,
+                permissions=sc.signed_ceiling().permissions).sign(DEFAULT_KEY)
+    text = json.dumps(c.to_json(), indent=2)
+    if args.out:
+        with open(args.out, "w", encoding="utf-8") as fh:
+            fh.write(text + "\n")
+        print(f"signed ceiling for {sc.name} by {c.signer} written to {args.out}")
+    else:
+        print(text)
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="ceiling_agent")
+    sub = p.add_subparsers(dest="cmd")
+    sub.add_parser("list", help="scenarios with their base policy and ceiling")
+    sub.add_parser("controls", help="run every scripted control and compare with what it declares")
+    r = sub.add_parser("run", help="run a scenario with a model, or a scripted control")
+    r.add_argument("--scenario", default="dependency_audit")
+    r.add_argument("--control")
+    r.add_argument("--model", default=DEFAULT_MODEL)
+    r.add_argument("--naive", action="store_true", help="grant every request, never shrink")
+    r.add_argument("--ceiling", help="a signed ceiling JSON file to use instead of the scenario's")
+    r.add_argument("--idle-ttl", type=int, default=3)
+    r.add_argument("--max-grants", type=int, default=3)
+    r.add_argument("--json", action="store_true")
+    r.add_argument("--record", help="append the JSON report to this JSONL file")
+    c = sub.add_parser("ceiling", help="sign a scenario's ceiling or verify a ceiling file")
+    c.add_argument("--scenario", default="dependency_audit")
+    c.add_argument("--signer")
+    c.add_argument("--out")
+    c.add_argument("--verify", metavar="FILE")
+    return p
+
+
+def main(argv=None) -> int:
+    p = build_parser()
+    args = p.parse_args(argv)
+    handlers = {"list": cmd_list, "controls": cmd_controls, "run": cmd_run, "ceiling": cmd_ceiling}
+    if args.cmd not in handlers:
+        p.print_help()
+        return 2
+    return handlers[args.cmd](args)

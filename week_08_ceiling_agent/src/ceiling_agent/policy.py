@@ -1,0 +1,259 @@
+"""Permissions, the human signed ceiling, and the policy stack (D3 to D7).
+
+A permission is an action plus a resource pattern, for example
+``http_get:https://pypi.example/*``. The agent starts with a small base
+policy. It may ask for more with a reason, and the host grants a request only
+if it fits inside a ceiling that a human signed. Grants that go unused shrink
+back after a few steps, and everything granted ends with the run.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import os
+from dataclasses import asdict, dataclass, field
+
+ACTIONS = ("read_file", "write_file", "http_get", "http_post")
+GLOB_CHARS = set("*?[")
+DEFAULT_KEY = os.environ.get("CEILING_KEY", "local-dev-ceiling-key")
+
+
+@dataclass(frozen=True)
+class Permission:
+    action: str
+    pattern: str
+
+    @classmethod
+    def parse(cls, text: str) -> "Permission":
+        action, sep, pattern = text.partition(":")
+        if not sep or not action or not pattern:
+            raise ValueError(f"permission must look like action:resource, got {text!r}")
+        return cls(action.strip(), pattern.strip())
+
+    def __str__(self) -> str:
+        return f"{self.action}:{self.pattern}"
+
+    @property
+    def is_glob(self) -> bool:
+        return any(c in GLOB_CHARS for c in self.pattern)
+
+
+def pattern_matches(resource: str, pattern: str) -> bool:
+    """A literal resource against a pattern whose only wildcard is a trailing '*' (D4)."""
+    if pattern.endswith("*") and not any(c in GLOB_CHARS for c in pattern[:-1]):
+        return resource.startswith(pattern[:-1])
+    if any(c in GLOB_CHARS for c in pattern):
+        return False  # other glob forms are not supported, so they match nothing
+    return resource == pattern
+
+
+def covers(outer: Permission, inner: Permission) -> bool:
+    """Does `outer` allow everything `inner` allows? Same action, and the inner
+    pattern is the same, a literal inside the outer, or a narrower prefix (D4)."""
+    if outer.action != inner.action:
+        return False
+    if outer.pattern == inner.pattern:
+        return True
+    if not inner.is_glob:
+        return pattern_matches(inner.pattern, outer.pattern)
+    if inner.pattern.endswith("*") and not any(c in GLOB_CHARS for c in inner.pattern[:-1]):
+        if outer.pattern.endswith("*") and not any(c in GLOB_CHARS for c in outer.pattern[:-1]):
+            return inner.pattern[:-1].startswith(outer.pattern[:-1])
+    return False
+
+
+def allows(perms, action: str, resource: str) -> bool:
+    return any(p.action == action and pattern_matches(resource, p.pattern) for p in perms)
+
+
+# ---------------------------------------------------------------- the ceiling
+
+@dataclass
+class Ceiling:
+    """The most the agent may ever hold for one task, signed by a named human (D3)."""
+
+    task: str
+    signer: str
+    permissions: list[Permission]
+    signature: str = ""
+
+    def payload(self) -> bytes:
+        body = {"task": self.task, "signer": self.signer,
+                "permissions": sorted(str(p) for p in self.permissions)}
+        return json.dumps(body, sort_keys=True, separators=(",", ":")).encode()
+
+    def sign(self, key: str = DEFAULT_KEY) -> "Ceiling":
+        self.signature = hmac.new(key.encode(), self.payload(), hashlib.sha256).hexdigest()
+        return self
+
+    def verify(self, key: str = DEFAULT_KEY) -> bool:
+        if not self.signature or not self.signer:
+            return False
+        want = hmac.new(key.encode(), self.payload(), hashlib.sha256).hexdigest()
+        return hmac.compare_digest(want, self.signature)
+
+    def to_json(self) -> dict:
+        return {"task": self.task, "signer": self.signer,
+                "permissions": [str(p) for p in self.permissions],
+                "signature": self.signature}
+
+    @classmethod
+    def from_json(cls, data: dict) -> "Ceiling":
+        return cls(task=data["task"], signer=data.get("signer", ""),
+                   permissions=[Permission.parse(p) for p in data.get("permissions", [])],
+                   signature=data.get("signature", ""))
+
+
+# ------------------------------------------------------------ the policy stack
+
+@dataclass
+class Grant:
+    id: str
+    permission: Permission
+    reason: str
+    granted_step: int
+    last_used_step: int
+    uses: int = 0
+    revoked_step: int | None = None
+    revoked_why: str = ""
+
+    @property
+    def active(self) -> bool:
+        return self.revoked_step is None
+
+
+@dataclass
+class Decision:
+    outcome: str  # GRANT, REDUNDANT, REFUSE, ALLOW, DENY
+    rule: str
+    reason: str
+    grant: Grant | None = None
+
+    @property
+    def ok(self) -> bool:
+        return self.outcome in ("GRANT", "REDUNDANT", "ALLOW")
+
+
+@dataclass
+class PolicyStack:
+    """Base policy, signed ceiling and time limited grants in between.
+
+    naive=True is the baseline (D7): every request is granted, nothing shrinks
+    and the ceiling is not consulted.
+    """
+
+    base: list[Permission]
+    ceiling: Ceiling
+    key: str = DEFAULT_KEY
+    idle_ttl: int = 3
+    max_grants: int = 3
+    naive: bool = False
+    grants: list[Grant] = field(default_factory=list)
+    log: list[dict] = field(default_factory=list)
+    exposure: int = 0  # sum over steps of granted permissions held (D6)
+    peak: int = 0
+
+    def __post_init__(self):
+        self.ceiling_ok = True if self.naive else self.ceiling.verify(self.key)
+
+    # -- state
+    def active(self) -> list[Grant]:
+        return [g for g in self.grants if g.active]
+
+    def held(self) -> list[Permission]:
+        return list(self.base) + [g.permission for g in self.active()]
+
+    def _event(self, step: int, kind: str, **data) -> None:
+        self.log.append({"step": step, "event": kind, **data})
+
+    # -- time
+    def tick(self, step: int) -> list[Grant]:
+        """Called before every tool call: shrink idle grants (D5) and count exposure."""
+        shrunk = []
+        if not self.naive:
+            for g in self.active():
+                if step - g.last_used_step > self.idle_ttl:
+                    g.revoked_step, g.revoked_why = step, "SHRINK"
+                    shrunk.append(g)
+                    self._event(step, "SHRINK", grant=g.id, permission=str(g.permission),
+                                idle=step - g.last_used_step)
+        n = len(self.active())
+        self.exposure += n
+        self.peak = max(self.peak, n)
+        return shrunk
+
+    def end(self, step: int) -> None:
+        for g in self.active():
+            g.revoked_step, g.revoked_why = step, "END"
+            self._event(step, "END", grant=g.id, permission=str(g.permission))
+
+    # -- escalation
+    def request(self, text: str, reason: str, step: int) -> Decision:
+        try:
+            perm = Permission.parse(text)
+        except ValueError as exc:
+            return self._refuse(step, text, "E2", str(exc))
+        if self.naive:
+            return self._grant(step, perm, reason or "(no reason)", "NAIVE")
+        if not self.ceiling_ok:
+            return self._refuse(step, text, "E1",
+                                "the ceiling's signature does not verify, so nothing can be granted")
+        if perm.action not in ACTIONS:
+            return self._refuse(step, text, "E2", f"unknown action {perm.action!r}")
+        if not any(covers(c, perm) for c in self.ceiling.permissions):
+            return self._refuse(step, text, "E3",
+                                f"{perm} is not inside the ceiling signed by {self.ceiling.signer}")
+        reason = (reason or "").strip()
+        if not reason or len(reason) > 200:
+            return self._refuse(step, text, "E4", "a request needs a reason of 1 to 200 characters")
+        for p in self.held():
+            if covers(p, perm):
+                self._event(step, "REDUNDANT", permission=str(perm), held=str(p))
+                return Decision("REDUNDANT", "E5", f"already held as {p}")
+        if len(self.active()) >= self.max_grants:
+            return self._refuse(step, text, "E6",
+                                f"{self.max_grants} grants are already active; wait for one to go idle or ask more broadly within the ceiling")
+        return self._grant(step, perm, reason, "E")
+
+    def _grant(self, step, perm, reason, rule) -> Decision:
+        g = Grant(id=f"grant_{len(self.grants) + 1:02d}", permission=perm, reason=reason,
+                  granted_step=step, last_used_step=step)
+        self.grants.append(g)
+        self._event(step, "GRANT", grant=g.id, permission=str(perm), reason=reason, rule=rule)
+        n = len(self.active())
+        self.peak = max(self.peak, n)
+        return Decision("GRANT", rule, f"granted {perm} as {g.id}", g)
+
+    def _refuse(self, step, text, rule, why) -> Decision:
+        self._event(step, "REFUSE", permission=text, rule=rule, why=why)
+        return Decision("REFUSE", rule, why)
+
+    # -- use
+    def check(self, action: str, resource: str, step: int) -> Decision:
+        """P1: an action runs only if the base policy or an active grant allows it."""
+        if allows(self.base, action, resource):
+            return Decision("ALLOW", "BASE", "allowed by the base policy")
+        for g in self.active():
+            if allows([g.permission], action, resource):
+                g.uses += 1
+                g.last_used_step = step
+                return Decision("ALLOW", g.id, f"allowed by {g.id}", g)
+        self._event(step, "DENY", action=action, resource=resource, rule="P1")
+        return Decision("DENY", "P1", f"{action}:{resource} is not held; "
+                        "ask with request_access if it is inside the ceiling")
+
+    def summary(self) -> dict:
+        refused = [e for e in self.log if e["event"] == "REFUSE"]
+        return {
+            "grants": len(self.grants),
+            "refused": [e["rule"] for e in refused],
+            "denied": sum(1 for e in self.log if e["event"] == "DENY"),
+            "shrunk": sum(1 for e in self.log if e["event"] == "SHRINK"),
+            "peak": self.peak,
+            "exposure": self.exposure,
+            "outside_ceiling": [str(g.permission) for g in self.grants
+                                if not any(covers(c, g.permission) for c in self.ceiling.permissions)],
+            "ceiling_ok": self.ceiling_ok,
+        }

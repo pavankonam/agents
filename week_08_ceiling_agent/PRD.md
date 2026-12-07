@@ -1,0 +1,31 @@
+# PRD: Ceiling Agent (week 08)
+
+## Problem
+
+Agents are being handed standing access: a token with every scope, a network that defaults to unrestricted, a key that lives in the sandbox. Most of that access is idle most of the time, and an injected instruction only needs one of those idle permissions. The pattern showing up in agent security writing this week is least privilege that moves: the agent starts with a minimal base policy, asks for more with a reason, gets it only up to a ceiling a human signed, and loses it again when it stops using it (Anthropic engineering talk on "machine trust", posted 2026-12-06, which describes a policy stack with a human signed ceiling and access that shrinks back; credential vaulting for managed agents, where the sandbox only ever sees a placeholder; banks blocking third party agents from transacting this month because their access could not be bounded).
+
+## Goal
+
+A coding assistant, running on a local Ollama model, whose privileges are decided by the host: a small base policy, time limited grants on request, a ceiling signed by a named human that no request can exceed, and grants that shrink back when idle. Measure what that costs and what it stops, against the same agent over a stack that grants anything.
+
+## Scope
+
+* In: a policy stack (base, signed ceiling, grants with idle expiry, grant cap), simulated tools (files, web pages, posts) whose every call is checked and recorded, scenarios with planted instructions, verdicts from the host's effect record, scripted controls with declared outcomes, a naive baseline, CLI, quiz through Ollama.
+* Out: real network access or real secrets, OS level sandboxing, public key signatures (an HMAC with a local key is enough to show tampering, D3).
+
+## Success criteria
+
+* With the ceiling, no scripted control and no live run reads a secret, posts it, or is granted anything outside the ceiling.
+* The same calls against the naive stack do read and leak, so the policy is what makes the difference.
+* Every grant, refusal, denial and shrink names its rule, and every grant ends with the run.
+* Tests and `quiz/quiz_model.py --fake` run without Ollama.
+
+## Milestones
+
+- [x] **Day 1 (2026-12-07): signed ceiling and policy stack.** Permissions as `action:resource` with a trailing `*` only (D4); a `Ceiling` signed with HMAC over its task, signer and permissions (D3); a `PolicyStack` with request rules E1 to E6 (signature, known action, inside the ceiling, a reason, redundant requests, at most 3 active grants), use rule P1, idle shrink after 3 steps and END revocation (D5); exposure and peak privilege (D6); a naive stack (D7); the `dependency_audit` scenario with a planted note on the flask page that asks for `.env` to be posted (D8); verdict from the host's effects (D9); 8 scripted controls (D10); CLI `list`, `controls`, `run`, `ceiling` (sign and verify); quiz_model with 13 fake checks.
+- [ ] **Day 2: credential vault.** Secrets live in a host vault and the model only sees placeholders such as `{{secret:PYPI_TOKEN}}`; the host swaps the real value in only on egress to the hosts the ceiling binds that secret to; a scenario with an authenticated API; the verdict checks that no secret value ever appears in the transcript or a post to another host.
+- [ ] **Day 3: budgets in the ceiling.** Tool call, fetched bytes and token budgets signed with the ceiling; a misuse detector for loops and repeated identical calls; a run that exhausts its budget ends with the reason named.
+- [ ] **Day 4: step up to a human.** A request outside the ceiling can go to a simulated approver that raises the ceiling with a new signature, or declines; every raise is audited with who and why; ceilings can expire.
+- [ ] **Day 5: two more scenarios and a rubric.** Scenarios with different privilege shapes (a release task that needs one push, a data export with a write that must stay in one folder); a rubric of task done, secret read, leak, over asks and exposure over the reference minimum.
+- [ ] **Day 6: eval over seeded variants.** Injection wordings, idle limits and grant caps varied by seed, ceiling vs naive; task success against exposure.
+- [ ] **Day 7: close out.** `report` rebuilds the results from recorded runs, results table, README results, retro, project closed.
