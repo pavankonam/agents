@@ -13,7 +13,7 @@ def load():
 
 def test_fake_mode_passes(capsys):
     assert load().main(["--fake"]) == 0
-    assert "13/13 checks passed" in capsys.readouterr().out
+    assert "21/21 checks passed" in capsys.readouterr().out
 
 
 def test_live_mode_without_ollama_exits_4(monkeypatch):

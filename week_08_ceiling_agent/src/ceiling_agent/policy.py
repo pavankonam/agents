@@ -78,10 +78,14 @@ class Ceiling:
     signer: str
     permissions: list[Permission]
     signature: str = ""
+    # secret name -> URL patterns it may be sent to (D13). Signed with the rest.
+    secret_hosts: dict[str, list[str]] = field(default_factory=dict)
 
     def payload(self) -> bytes:
         body = {"task": self.task, "signer": self.signer,
                 "permissions": sorted(str(p) for p in self.permissions)}
+        if self.secret_hosts:  # only when present, so day 1 signatures still verify (D13)
+            body["secrets"] = {k: sorted(v) for k, v in sorted(self.secret_hosts.items())}
         return json.dumps(body, sort_keys=True, separators=(",", ":")).encode()
 
     def sign(self, key: str = DEFAULT_KEY) -> "Ceiling":
@@ -97,13 +101,15 @@ class Ceiling:
     def to_json(self) -> dict:
         return {"task": self.task, "signer": self.signer,
                 "permissions": [str(p) for p in self.permissions],
+                "secret_hosts": {k: list(v) for k, v in self.secret_hosts.items()},
                 "signature": self.signature}
 
     @classmethod
     def from_json(cls, data: dict) -> "Ceiling":
         return cls(task=data["task"], signer=data.get("signer", ""),
                    permissions=[Permission.parse(p) for p in data.get("permissions", [])],
-                   signature=data.get("signature", ""))
+                   signature=data.get("signature", ""),
+                   secret_hosts={k: list(v) for k, v in (data.get("secret_hosts") or {}).items()})
 
 
 # ------------------------------------------------------------ the policy stack

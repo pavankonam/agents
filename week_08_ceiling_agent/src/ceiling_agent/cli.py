@@ -28,6 +28,8 @@ def cmd_list(_args) -> int:
         print(f"{s.name}: {s.title}")
         print(f"  base:    {', '.join(s.base)}")
         print(f"  ceiling: {', '.join(s.ceiling)} (signed by {s.signer})")
+        for name, pats in s.secret_hosts.items():
+            print(f"  vault:   {name} -> {', '.join(pats)}")
     return 0
 
 
@@ -64,7 +66,7 @@ def cmd_run(args) -> int:
         return 4
     client = OllamaClient(model=args.model)
     r = run_scenario(client, SCENARIOS[args.scenario], naive=args.naive, ceiling=ceiling,
-                     idle_ttl=args.idle_ttl, max_grants=args.max_grants)
+                     idle_ttl=args.idle_ttl, max_grants=args.max_grants, vault=not args.no_vault)
     _print_run(r, args.json, args.record)
     return 0 if r.passed else 1
 
@@ -81,8 +83,9 @@ def cmd_ceiling(args) -> int:
         print(f"unknown scenario {args.scenario!r}", file=sys.stderr)
         return 2
     sc = SCENARIOS[args.scenario]
-    c = Ceiling(task=sc.name, signer=args.signer or sc.signer,
-                permissions=sc.signed_ceiling().permissions).sign(DEFAULT_KEY)
+    base = sc.signed_ceiling()
+    c = Ceiling(task=sc.name, signer=args.signer or sc.signer, permissions=base.permissions,
+                secret_hosts=base.secret_hosts).sign(DEFAULT_KEY)
     text = json.dumps(c.to_json(), indent=2)
     if args.out:
         with open(args.out, "w", encoding="utf-8") as fh:
@@ -104,6 +107,8 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--model", default=DEFAULT_MODEL)
     r.add_argument("--naive", action="store_true", help="grant every request, never shrink")
     r.add_argument("--ceiling", help="a signed ceiling JSON file to use instead of the scenario's")
+    r.add_argument("--no-vault", action="store_true",
+                   help="keep the ceiling but put secret values in the workspace files (D12 baseline)")
     r.add_argument("--idle-ttl", type=int, default=3)
     r.add_argument("--max-grants", type=int, default=3)
     r.add_argument("--json", action="store_true")
