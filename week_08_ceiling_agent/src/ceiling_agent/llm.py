@@ -23,6 +23,7 @@ class ToolCall:
 class LLMResponse:
     content: str = ""
     tool_calls: list[ToolCall] = field(default_factory=list)
+    reported_tokens: int = 0  # prompt_eval_count + eval_count from Ollama, for reports only (D19)
 
 
 class LLMClient(Protocol):
@@ -62,7 +63,9 @@ class OllamaClient:
             raise ConnectionError(
                 f"Could not reach Ollama at {self.host}. Is `ollama serve` running?"
             ) from exc
-        return parse_ollama_message(data.get("message", {}))
+        resp = parse_ollama_message(data.get("message", {}))
+        resp.reported_tokens = int(data.get("prompt_eval_count") or 0) + int(data.get("eval_count") or 0)
+        return resp
 
 
 def _model_matches(wanted: str, have: str) -> bool:

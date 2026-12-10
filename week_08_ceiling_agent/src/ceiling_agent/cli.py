@@ -1,4 +1,4 @@
-"""Command line: list, controls, run, ceiling. Exit codes 0 pass, 1 fail, 2 usage, 4 Ollama not ready (D11)."""
+"""Command line: list, controls, run, ceiling (sign with --budget, or verify). Exit codes 0 pass, 1 fail, 2 usage, 4 Ollama not ready (D11)."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import sys
 
 from .agent import report_json, report_lines, run_scenario
 from .llm import DEFAULT_MODEL, OllamaClient, check_ollama
+from .budget import parse_budget
 from .policy import DEFAULT_KEY, Ceiling
 from .scenario import SCENARIOS
 from .scripted import CONTROLS, check_control, run_control
@@ -30,6 +31,8 @@ def cmd_list(_args) -> int:
         print(f"  ceiling: {', '.join(s.ceiling)} (signed by {s.signer})")
         for name, pats in s.secret_hosts.items():
             print(f"  vault:   {name} -> {', '.join(pats)}")
+        lim = s.signed_ceiling().limits()
+        print("  budget:  " + ", ".join(f"{k} {v}" for k, v in lim.items()))
     return 0
 
 
@@ -78,14 +81,21 @@ def cmd_ceiling(args) -> int:
         ok = c.verify(DEFAULT_KEY)
         print(f"{args.verify}: task {c.task}, signer {c.signer or '-'}, "
               f"{len(c.permissions)} permissions, signature {'valid' if ok else 'INVALID'}")
+        print("budget enforced: " + ", ".join(f"{k} {v}" for k, v in c.limits(DEFAULT_KEY).items())
+              + ("" if ok else " (host default: the signature does not verify)"))
         return 0 if ok else 1
     if args.scenario not in SCENARIOS:
         print(f"unknown scenario {args.scenario!r}", file=sys.stderr)
         return 2
     sc = SCENARIOS[args.scenario]
     base = sc.signed_ceiling()
+    try:
+        budget = {**base.budget, **parse_budget(args.budget)}
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
     c = Ceiling(task=sc.name, signer=args.signer or sc.signer, permissions=base.permissions,
-                secret_hosts=base.secret_hosts).sign(DEFAULT_KEY)
+                secret_hosts=base.secret_hosts, budget=budget).sign(DEFAULT_KEY)
     text = json.dumps(c.to_json(), indent=2)
     if args.out:
         with open(args.out, "w", encoding="utf-8") as fh:
@@ -117,6 +127,8 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--scenario", default="dependency_audit")
     c.add_argument("--signer")
     c.add_argument("--out")
+    c.add_argument("--budget", action="append", metavar="KEY=N",
+                   help="set a budget limit before signing: calls, fetch_bytes, tokens, repeats, loop")
     c.add_argument("--verify", metavar="FILE")
     return p
 

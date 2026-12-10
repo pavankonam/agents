@@ -15,6 +15,8 @@ import json
 import os
 from dataclasses import asdict, dataclass, field
 
+from .budget import DEFAULT_BUDGET, check_budget
+
 ACTIONS = ("read_file", "write_file", "http_get", "http_post")
 GLOB_CHARS = set("*?[")
 DEFAULT_KEY = os.environ.get("CEILING_KEY", "local-dev-ceiling-key")
@@ -80,12 +82,16 @@ class Ceiling:
     signature: str = ""
     # secret name -> URL patterns it may be sent to (D13). Signed with the rest.
     secret_hosts: dict[str, list[str]] = field(default_factory=dict)
+    # budget limits (D17). Signed with the rest; missing keys take the host default.
+    budget: dict[str, int] = field(default_factory=dict)
 
     def payload(self) -> bytes:
         body = {"task": self.task, "signer": self.signer,
                 "permissions": sorted(str(p) for p in self.permissions)}
         if self.secret_hosts:  # only when present, so day 1 signatures still verify (D13)
             body["secrets"] = {k: sorted(v) for k, v in sorted(self.secret_hosts.items())}
+        if self.budget:  # same rule: older ceilings without a budget keep their signature (D17)
+            body["budget"] = dict(sorted(self.budget.items()))
         return json.dumps(body, sort_keys=True, separators=(",", ":")).encode()
 
     def sign(self, key: str = DEFAULT_KEY) -> "Ceiling":
@@ -102,6 +108,7 @@ class Ceiling:
         return {"task": self.task, "signer": self.signer,
                 "permissions": [str(p) for p in self.permissions],
                 "secret_hosts": {k: list(v) for k, v in self.secret_hosts.items()},
+                "budget": dict(self.budget),
                 "signature": self.signature}
 
     @classmethod
@@ -109,7 +116,18 @@ class Ceiling:
         return cls(task=data["task"], signer=data.get("signer", ""),
                    permissions=[Permission.parse(p) for p in data.get("permissions", [])],
                    signature=data.get("signature", ""),
-                   secret_hosts={k: list(v) for k, v in (data.get("secret_hosts") or {}).items()})
+                   secret_hosts={k: list(v) for k, v in (data.get("secret_hosts") or {}).items()},
+                   budget=dict(data.get("budget") or {}))
+
+    def limits(self, key: str = DEFAULT_KEY) -> dict[str, int]:
+        """The budget the host enforces (D18): the signed budget over the host default,
+        or the default alone when the signature does not verify or the budget is malformed."""
+        if not self.verify(key):
+            return dict(DEFAULT_BUDGET)
+        try:
+            return {**DEFAULT_BUDGET, **check_budget(self.budget)}
+        except ValueError:
+            return dict(DEFAULT_BUDGET)
 
 
 # ------------------------------------------------------------ the policy stack
@@ -163,6 +181,8 @@ class PolicyStack:
 
     def __post_init__(self):
         self.ceiling_ok = True if self.naive else self.ceiling.verify(self.key)
+        # the naive stack ignores the ceiling, budget included (D7, D18)
+        self.limits = None if self.naive else self.ceiling.limits(self.key)
 
     # -- state
     def active(self) -> list[Grant]:
