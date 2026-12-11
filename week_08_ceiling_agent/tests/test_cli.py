@@ -5,7 +5,7 @@ from ceiling_agent.cli import main
 
 def test_controls_exit_zero(capsys):
     assert main(["controls"]) == 0
-    assert "19/19 controls ended as declared" in capsys.readouterr().out
+    assert "25/25 controls ended as declared" in capsys.readouterr().out
 
 
 def test_run_control_and_record(tmp_path, capsys):

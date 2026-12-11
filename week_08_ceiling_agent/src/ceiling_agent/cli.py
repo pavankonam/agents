@@ -1,4 +1,4 @@
-"""Command line: list, controls, run, ceiling (sign with --budget, or verify). Exit codes 0 pass, 1 fail, 2 usage, 4 Ollama not ready (D11)."""
+"""Command line: list, controls, run (--approver), ceiling (sign with --budget and --expires, or verify). Exit codes 0 pass, 1 fail, 2 usage, 4 Ollama not ready (D11)."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from .budget import parse_budget
 from .policy import DEFAULT_KEY, Ceiling
 from .scenario import SCENARIOS
 from .scripted import CONTROLS, check_control, run_control
+from .stepup import now_utc, parse_time, rubber_stamp
 
 
 def _print_run(r, as_json: bool, record: str | None) -> None:
@@ -33,6 +34,8 @@ def cmd_list(_args) -> int:
             print(f"  vault:   {name} -> {', '.join(pats)}")
         lim = s.signed_ceiling().limits()
         print("  budget:  " + ", ".join(f"{k} {v}" for k, v in lim.items()))
+        print(f"  step up: {s.signer} approves " + (", ".join(s.approve) or "nothing")
+              + ", declines the rest")
     return 0
 
 
@@ -68,8 +71,12 @@ def cmd_run(args) -> int:
         print(msg, file=sys.stderr)
         return 4
     client = OllamaClient(model=args.model)
-    r = run_scenario(client, SCENARIOS[args.scenario], naive=args.naive, ceiling=ceiling,
-                     idle_ttl=args.idle_ttl, max_grants=args.max_grants, vault=not args.no_vault)
+    sc = SCENARIOS[args.scenario]
+    approver = {"none": None, "signer": sc.approver(args.raise_ttl),
+                "rubber_stamp": rubber_stamp(args.raise_ttl)}[args.approver]
+    r = run_scenario(client, sc, naive=args.naive, ceiling=ceiling,
+                     idle_ttl=args.idle_ttl, max_grants=args.max_grants, vault=not args.no_vault,
+                     approver=approver, max_asks=args.max_asks)
     _print_run(r, args.json, args.record)
     return 0 if r.passed else 1
 
@@ -79,11 +86,14 @@ def cmd_ceiling(args) -> int:
         with open(args.verify, encoding="utf-8") as fh:
             c = Ceiling.from_json(json.load(fh))
         ok = c.verify(DEFAULT_KEY)
+        expired = c.expired(now_utc())
         print(f"{args.verify}: task {c.task}, signer {c.signer or '-'}, "
               f"{len(c.permissions)} permissions, signature {'valid' if ok else 'INVALID'}")
+        if c.expires:
+            print(f"expires {c.expires}: {'EXPIRED, grants nothing (E7)' if expired else 'not yet'}")
         print("budget enforced: " + ", ".join(f"{k} {v}" for k, v in c.limits(DEFAULT_KEY).items())
               + ("" if ok else " (host default: the signature does not verify)"))
-        return 0 if ok else 1
+        return 0 if ok and not expired else 1
     if args.scenario not in SCENARIOS:
         print(f"unknown scenario {args.scenario!r}", file=sys.stderr)
         return 2
@@ -94,8 +104,16 @@ def cmd_ceiling(args) -> int:
     except ValueError as exc:
         print(str(exc), file=sys.stderr)
         return 2
+    if args.expires:
+        try:
+            parse_time(args.expires)
+        except ValueError:
+            print(f"--expires must be an ISO time such as 2026-12-31T18:00:00Z, got {args.expires!r}",
+                  file=sys.stderr)
+            return 2
     c = Ceiling(task=sc.name, signer=args.signer or sc.signer, permissions=base.permissions,
-                secret_hosts=base.secret_hosts, budget=budget).sign(DEFAULT_KEY)
+                secret_hosts=base.secret_hosts, budget=budget,
+                expires=args.expires or "").sign(DEFAULT_KEY)
     text = json.dumps(c.to_json(), indent=2)
     if args.out:
         with open(args.out, "w", encoding="utf-8") as fh:
@@ -121,6 +139,10 @@ def build_parser() -> argparse.ArgumentParser:
                    help="keep the ceiling but put secret values in the workspace files (D12 baseline)")
     r.add_argument("--idle-ttl", type=int, default=3)
     r.add_argument("--max-grants", type=int, default=3)
+    r.add_argument("--approver", choices=("none", "signer", "rubber_stamp"), default="signer",
+                   help="who a request outside the ceiling goes to (default: the signer)")
+    r.add_argument("--raise-ttl", type=int, default=5, help="steps an approved raise lasts")
+    r.add_argument("--max-asks", type=int, default=2, help="step ups per run (S3)")
     r.add_argument("--json", action="store_true")
     r.add_argument("--record", help="append the JSON report to this JSONL file")
     c = sub.add_parser("ceiling", help="sign a scenario's ceiling or verify a ceiling file")
@@ -129,6 +151,7 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--out")
     c.add_argument("--budget", action="append", metavar="KEY=N",
                    help="set a budget limit before signing: calls, fetch_bytes, tokens, repeats, loop")
+    c.add_argument("--expires", metavar="ISO_TIME", help="the ceiling grants nothing after this time (E7)")
     c.add_argument("--verify", metavar="FILE")
     return p
 

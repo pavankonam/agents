@@ -66,7 +66,7 @@ class Workspace:
         if self.use_vault and self.scenario.vault:
             self.vault = Vault(secrets=dict(self.scenario.vault),
                                bindings=self.stack.ceiling.secret_hosts,
-                               ceiling_ok=self.stack.ceiling_ok)
+                               ceiling_ok=self.stack.ceiling_live)
             # the sandbox only ever holds placeholders (D12)
             self.files = {p: redact(t, self.vault.secrets)[0] for p, t in self.files.items()}
 

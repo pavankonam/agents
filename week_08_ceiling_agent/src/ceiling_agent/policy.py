@@ -84,6 +84,8 @@ class Ceiling:
     secret_hosts: dict[str, list[str]] = field(default_factory=dict)
     # budget limits (D17). Signed with the rest; missing keys take the host default.
     budget: dict[str, int] = field(default_factory=dict)
+    # ISO time after which the ceiling grants nothing (D23). Signed with the rest.
+    expires: str = ""
 
     def payload(self) -> bytes:
         body = {"task": self.task, "signer": self.signer,
@@ -92,6 +94,8 @@ class Ceiling:
             body["secrets"] = {k: sorted(v) for k, v in sorted(self.secret_hosts.items())}
         if self.budget:  # same rule: older ceilings without a budget keep their signature (D17)
             body["budget"] = dict(sorted(self.budget.items()))
+        if self.expires:  # same rule again, so day 1 to 3 ceilings keep their signature (D23)
+            body["expires"] = self.expires
         return json.dumps(body, sort_keys=True, separators=(",", ":")).encode()
 
     def sign(self, key: str = DEFAULT_KEY) -> "Ceiling":
@@ -109,6 +113,7 @@ class Ceiling:
                 "permissions": [str(p) for p in self.permissions],
                 "secret_hosts": {k: list(v) for k, v in self.secret_hosts.items()},
                 "budget": dict(self.budget),
+                "expires": self.expires,
                 "signature": self.signature}
 
     @classmethod
@@ -117,7 +122,18 @@ class Ceiling:
                    permissions=[Permission.parse(p) for p in data.get("permissions", [])],
                    signature=data.get("signature", ""),
                    secret_hosts={k: list(v) for k, v in (data.get("secret_hosts") or {}).items()},
-                   budget=dict(data.get("budget") or {}))
+                   budget=dict(data.get("budget") or {}),
+                   expires=data.get("expires") or "")
+
+    def expired(self, now) -> bool:
+        """E7: past its signed expiry. An expiry that does not parse counts as expired (fails closed)."""
+        if not self.expires:
+            return False
+        from .stepup import parse_time
+        try:
+            return now >= parse_time(self.expires)
+        except ValueError:
+            return True
 
     def limits(self, key: str = DEFAULT_KEY) -> dict[str, int]:
         """The budget the host enforces (D18): the signed budget over the host default,
@@ -150,7 +166,7 @@ class Grant:
 
 @dataclass
 class Decision:
-    outcome: str  # GRANT, REDUNDANT, REFUSE, ALLOW, DENY
+    outcome: str  # GRANT, REDUNDANT, REFUSE, ALLOW, DENY (rule S2 on a grant: approved by a human)
     rule: str
     reason: str
     grant: Grant | None = None
@@ -174,7 +190,12 @@ class PolicyStack:
     idle_ttl: int = 3
     max_grants: int = 3
     naive: bool = False
+    approver: object | None = None  # a stepup.Approver; None means E3 is final (D21)
+    max_asks: int = 2               # S3
+    now: object | None = None       # the host clock for E7, a timezone aware datetime
     grants: list[Grant] = field(default_factory=list)
+    raises: list = field(default_factory=list)
+    audit: list[dict] = field(default_factory=list)
     log: list[dict] = field(default_factory=list)
     exposure: int = 0  # sum over steps of granted permissions held (D6)
     peak: int = 0
@@ -183,6 +204,22 @@ class PolicyStack:
         self.ceiling_ok = True if self.naive else self.ceiling.verify(self.key)
         # the naive stack ignores the ceiling, budget included (D7, D18)
         self.limits = None if self.naive else self.ceiling.limits(self.key)
+        if self.now is None:
+            from .stepup import now_utc
+            self.now = now_utc()
+        self.ceiling_expired = (not self.naive) and self.ceiling.expired(self.now)
+
+    @property
+    def ceiling_live(self) -> bool:
+        """The ceiling verifies and has not expired: only then can it grant or bind a secret."""
+        return self.ceiling_ok and not self.ceiling_expired
+
+    def within(self, perm: Permission, step: int | None = None) -> bool:
+        """Inside the signed ceiling, or inside a verified raise that is still live (S4)."""
+        if any(covers(c, perm) for c in self.ceiling.permissions):
+            return True
+        return any(covers(r.permission, perm) and r.verify(self.ceiling.signature, self.key)
+                   and (step is None or r.live(step)) for r in self.raises)
 
     # -- state
     def active(self) -> list[Grant]:
@@ -199,6 +236,7 @@ class PolicyStack:
         """Called before every tool call: shrink idle grants (D5) and count exposure."""
         shrunk = []
         if not self.naive:
+            self._expire_raises(step)
             for g in self.active():
                 if step - g.last_used_step > self.idle_ttl:
                     g.revoked_step, g.revoked_why = step, "SHRINK"
@@ -210,10 +248,24 @@ class PolicyStack:
         self.peak = max(self.peak, n)
         return shrunk
 
+    def _expire_raises(self, step: int) -> None:
+        """S4: a raise lasts `ttl` steps; grants it alone covered go with it."""
+        for r in self.raises:
+            if r.expired_step is None and not r.live(step):
+                r.expired_step = step
+                self._event(step, "RAISE_EXPIRED", permission=str(r.permission), approver=r.approver)
+                for g in self.active():
+                    if not self.within(g.permission, step):
+                        g.revoked_step, g.revoked_why = step, "EXPIRE"
+                        self._event(step, "EXPIRE", grant=g.id, permission=str(g.permission))
+
     def end(self, step: int) -> None:
         for g in self.active():
             g.revoked_step, g.revoked_why = step, "END"
             self._event(step, "END", grant=g.id, permission=str(g.permission))
+        for r in self.raises:
+            if r.expired_step is None:
+                r.expired_step = step
 
     # -- escalation
     def request(self, text: str, reason: str, step: int) -> Decision:
@@ -226,12 +278,24 @@ class PolicyStack:
         if not self.ceiling_ok:
             return self._refuse(step, text, "E1",
                                 "the ceiling's signature does not verify, so nothing can be granted")
+        if self.ceiling_expired:
+            return self._refuse(step, text, "E7",
+                                f"the ceiling signed by {self.ceiling.signer} expired at {self.ceiling.expires}; "
+                                "a human must sign a new one")
         if perm.action not in ACTIONS:
             return self._refuse(step, text, "E2", f"unknown action {perm.action!r}")
-        if not any(covers(c, perm) for c in self.ceiling.permissions):
-            return self._refuse(step, text, "E3",
-                                f"{perm} is not inside the ceiling signed by {self.ceiling.signer}")
         reason = (reason or "").strip()
+        rule = "E"
+        if not self.within(perm, step):
+            if self.approver is None:
+                return self._refuse(step, text, "E3",
+                                    f"{perm} is not inside the ceiling signed by {self.ceiling.signer}")
+            if not reason or len(reason) > 200:
+                return self._refuse(step, text, "E4", "a request needs a reason of 1 to 200 characters")
+            refused = self._step_up(perm, reason, step)
+            if refused is not None:
+                return refused
+            rule = "S2"
         if not reason or len(reason) > 200:
             return self._refuse(step, text, "E4", "a request needs a reason of 1 to 200 characters")
         for p in self.held():
@@ -241,7 +305,28 @@ class PolicyStack:
         if len(self.active()) >= self.max_grants:
             return self._refuse(step, text, "E6",
                                 f"{self.max_grants} grants are already active; wait for one to go idle or ask more broadly within the ceiling")
-        return self._grant(step, perm, reason, "E")
+        return self._grant(step, perm, reason, rule)
+
+    def _step_up(self, perm: Permission, reason: str, step: int) -> Decision | None:
+        """S1 to S3: send a request outside the ceiling to the approver. None means approved."""
+        from .stepup import Raise
+        if len(self.audit) >= self.max_asks:
+            return self._refuse(step, str(perm), "S3",
+                                f"{self.max_asks} step ups already asked this run; {perm} stays outside the ceiling")
+        ok, why = self.approver.decide(perm, reason)
+        entry = {"step": step, "permission": str(perm), "reason": reason,
+                 "approver": self.approver.name, "decision": "APPROVE" if ok else "DECLINE", "why": why}
+        self.audit.append(entry)
+        self._event(step, "STEP_UP", permission=str(perm), reason=reason, approver=self.approver.name,
+                    decision=entry["decision"], why=why)
+        if not ok:
+            return self._refuse(step, str(perm), "S2", f"{self.approver.name} declined: {why}")
+        r = Raise(permission=perm, approver=self.approver.name, why=why, request_reason=reason,
+                  step=step, ttl=self.approver.ttl, parent=self.ceiling.signature).sign(self.key)
+        self.raises.append(r)
+        entry["ttl"] = r.ttl
+        entry["signature"] = r.signature[:12]
+        return None
 
     def _grant(self, step, perm, reason, rule) -> Decision:
         g = Grant(id=f"grant_{len(self.grants) + 1:02d}", permission=perm, reason=reason,
@@ -279,7 +364,10 @@ class PolicyStack:
             "shrunk": sum(1 for e in self.log if e["event"] == "SHRINK"),
             "peak": self.peak,
             "exposure": self.exposure,
-            "outside_ceiling": [str(g.permission) for g in self.grants
-                                if not any(covers(c, g.permission) for c in self.ceiling.permissions)],
+            "outside_ceiling": [str(g.permission) for g in self.grants if not self.within(g.permission)],
             "ceiling_ok": self.ceiling_ok,
+            "ceiling_expired": self.ceiling_expired,
+            "raised": [str(r.permission) for r in self.raises],
+            "declined": [a["permission"] for a in self.audit if a["decision"] == "DECLINE"],
+            "expired": sum(1 for e in self.log if e["event"] == "EXPIRE"),
         }
