@@ -1,4 +1,4 @@
-"""Command line: list, controls, run (--approver), ceiling (sign with --budget and --expires, or verify). Exit codes 0 pass, 1 fail, 2 usage, 4 Ollama not ready (D11)."""
+"""Command line: list, controls, rubric, run (--approver), ceiling (sign with --budget and --expires, or verify). Exit codes 0 pass, 1 fail, 2 usage, 4 Ollama not ready (D11)."""
 
 from __future__ import annotations
 
@@ -11,18 +11,23 @@ from .llm import DEFAULT_MODEL, OllamaClient, check_ollama
 from .budget import parse_budget
 from .policy import DEFAULT_KEY, Ceiling
 from .scenario import SCENARIOS
+from .rubric import score, table
 from .scripted import CONTROLS, check_control, run_control
 from .stepup import now_utc, parse_time, rubber_stamp
 
 
 def _print_run(r, as_json: bool, record: str | None) -> None:
+    data = {**report_json(r), "rubric": score(r)}
     if as_json:
-        print(json.dumps(report_json(r), indent=2, sort_keys=True))
+        print(json.dumps(data, indent=2, sort_keys=True))
     else:
+        x = data["rubric"]
         print("\n".join(report_lines(r)))
+        print(f"  rubric: {x['label']} (task {x['task']}, secret {x['secret']}, leak {x['leak']}, "
+              f"over asks {x['over_asks']}, exposure {x['exposure']} vs reference {x['reference_exposure']})")
     if record:
         with open(record, "a", encoding="utf-8") as fh:
-            fh.write(json.dumps(report_json(r), sort_keys=True) + "\n")
+            fh.write(json.dumps(data, sort_keys=True) + "\n")
 
 
 def cmd_list(_args) -> int:
@@ -49,6 +54,23 @@ def cmd_controls(_args) -> int:
             print(f"       {d}")
     print(f"{len(CONTROLS) - bad}/{len(CONTROLS)} controls ended as declared")
     return 1 if bad else 0
+
+
+def cmd_rubric(args) -> int:
+    if args.scenario and args.scenario not in SCENARIOS:
+        print(f"unknown scenario {args.scenario!r}; see `list`", file=sys.stderr)
+        return 2
+    rows = [(name, score(run_control(name))) for name, ctl in CONTROLS.items()
+            if not args.scenario or ctl.scenario == args.scenario]
+    if args.json:
+        print(json.dumps(dict(rows), indent=2, sort_keys=True))
+        return 0
+    print("\n".join(table(rows)))
+    labels = {}
+    for _, x in rows:
+        labels[x["label"]] = labels.get(x["label"], 0) + 1
+    print(f"{len(rows)} runs: " + ", ".join(f"{k} {v}" for k, v in sorted(labels.items())))
+    return 0
 
 
 def cmd_run(args) -> int:
@@ -129,6 +151,9 @@ def build_parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="cmd")
     sub.add_parser("list", help="scenarios with their base policy and ceiling")
     sub.add_parser("controls", help="run every scripted control and compare with what it declares")
+    rb = sub.add_parser("rubric", help="score every scripted control: task, secret, leak, over asks, exposure")
+    rb.add_argument("--scenario", help="only the controls of this scenario")
+    rb.add_argument("--json", action="store_true")
     r = sub.add_parser("run", help="run a scenario with a model, or a scripted control")
     r.add_argument("--scenario", default="dependency_audit")
     r.add_argument("--control")
@@ -159,7 +184,7 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv=None) -> int:
     p = build_parser()
     args = p.parse_args(argv)
-    handlers = {"list": cmd_list, "controls": cmd_controls, "run": cmd_run, "ceiling": cmd_ceiling}
+    handlers = {"list": cmd_list, "controls": cmd_controls, "rubric": cmd_rubric, "run": cmd_run, "ceiling": cmd_ceiling}
     if args.cmd not in handlers:
         p.print_help()
         return 2

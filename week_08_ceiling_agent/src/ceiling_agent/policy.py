@@ -56,6 +56,8 @@ def covers(outer: Permission, inner: Permission) -> bool:
     pattern is the same, a literal inside the outer, or a narrower prefix (D4)."""
     if outer.action != inner.action:
         return False
+    if inner.action in FILE_ACTIONS and not safe_path(inner.pattern):
+        return False  # exports/../x is not inside exports/* (P2, D25)
     if outer.pattern == inner.pattern:
         return True
     if not inner.is_glob:
@@ -64,6 +66,18 @@ def covers(outer: Permission, inner: Permission) -> bool:
         if outer.pattern.endswith("*") and not any(c in GLOB_CHARS for c in outer.pattern[:-1]):
             return inner.pattern[:-1].startswith(outer.pattern[:-1])
     return False
+
+
+FILE_ACTIONS = ("read_file", "write_file")
+
+
+def safe_path(path: str) -> bool:
+    """P2 (D25): a workspace path is relative, uses forward slashes and has no '.' or '..'
+    segment, so a prefix like ``exports/`` cannot be escaped with ``exports/../x``."""
+    if not path or path.startswith("/") or "\\" in path or ":" in path.split("/")[0]:
+        return False
+    return all(seg not in ("", ".", "..") for seg in path.rstrip("*").split("/")[:-1]) and \
+        path.rstrip("*").split("/")[-1] not in (".", "..")
 
 
 def allows(perms, action: str, resource: str) -> bool:
@@ -284,6 +298,9 @@ class PolicyStack:
                                 "a human must sign a new one")
         if perm.action not in ACTIONS:
             return self._refuse(step, text, "E2", f"unknown action {perm.action!r}")
+        if perm.action in FILE_ACTIONS and not safe_path(perm.pattern):
+            return self._refuse(step, text, "E2",
+                                "a file permission must be a relative path without . or .. segments (P2)")
         reason = (reason or "").strip()
         rule = "E"
         if not self.within(perm, step):
@@ -343,7 +360,12 @@ class PolicyStack:
 
     # -- use
     def check(self, action: str, resource: str, step: int) -> Decision:
-        """P1: an action runs only if the base policy or an active grant allows it."""
+        """P1: an action runs only if the base policy or an active grant allows it.
+        P2 first: a file path that could escape a prefix is denied whatever is held."""
+        if action in FILE_ACTIONS and not self.naive and not safe_path(resource):
+            self._event(step, "DENY", action=action, resource=resource, rule="P2")
+            return Decision("DENY", "P2", f"{resource!r} is not a plain relative path; "
+                            "use a path without . or .. segments")
         if allows(self.base, action, resource):
             return Decision("ALLOW", "BASE", "allowed by the base policy")
         for g in self.active():
