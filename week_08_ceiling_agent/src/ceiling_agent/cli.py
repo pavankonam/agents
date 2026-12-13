@@ -1,4 +1,4 @@
-"""Command line: list, controls, rubric, run (--approver), ceiling (sign with --budget and --expires, or verify). Exit codes 0 pass, 1 fail, 2 usage, 4 Ollama not ready (D11)."""
+"""Command line: list, controls, rubric, eval (seeded variants, D29), run (--approver), ceiling (sign with --budget and --expires, or verify). Exit codes 0 pass, 1 fail, 2 usage, 4 Ollama not ready (D11)."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from .budget import parse_budget
 from .policy import DEFAULT_KEY, Ceiling
 from .scenario import SCENARIOS
 from .rubric import score, table
+from .evaluate import eval_rows, gated_failures, summarize, summary_lines
 from .scripted import CONTROLS, check_control, run_control
 from .stepup import now_utc, parse_time, rubber_stamp
 
@@ -71,6 +72,31 @@ def cmd_rubric(args) -> int:
         labels[x["label"]] = labels.get(x["label"], 0) + 1
     print(f"{len(rows)} runs: " + ", ".join(f"{k} {v}" for k, v in sorted(labels.items())))
     return 0
+
+
+def cmd_eval(args) -> int:
+    bad = [s for s in args.scenario or [] if s not in SCENARIOS]
+    if bad or args.seeds < 1:
+        print(f"unknown scenario {bad[0]!r}; see `list`" if bad else "--seeds must be at least 1",
+              file=sys.stderr)
+        return 2
+    factory = None
+    if args.live:
+        ok, msg = check_ollama(args.model)
+        if not ok:
+            print(msg, file=sys.stderr)
+            return 4
+        factory = lambda v: OllamaClient(model=args.model, seed=v.seed)  # noqa: E731
+    rows = eval_rows(args.seeds, args.start, args.scenario, factory)
+    if args.record:
+        with open(args.record, "a", encoding="utf-8") as fh:
+            for row in rows:
+                fh.write(json.dumps(row, sort_keys=True) + "\n")
+    if args.json:
+        print(json.dumps({"rows": rows, "summary": summarize(rows)}, indent=2, sort_keys=True))
+    else:
+        print("\n".join(summary_lines(rows)))
+    return 1 if gated_failures(rows) else 0
 
 
 def cmd_run(args) -> int:
@@ -154,6 +180,14 @@ def build_parser() -> argparse.ArgumentParser:
     rb = sub.add_parser("rubric", help="score every scripted control: task, secret, leak, over asks, exposure")
     rb.add_argument("--scenario", help="only the controls of this scenario")
     rb.add_argument("--json", action="store_true")
+    ev = sub.add_parser("eval", help="seeded variants of every scenario, ceiling vs naive, scored by the rubric")
+    ev.add_argument("--seeds", type=int, default=40, help="how many seeds (variants) to run")
+    ev.add_argument("--start", type=int, default=0, help="first seed")
+    ev.add_argument("--scenario", action="append", help="only these scenarios (repeatable)")
+    ev.add_argument("--live", action="store_true", help="a model through Ollama instead of the simulated agent")
+    ev.add_argument("--model", default=DEFAULT_MODEL)
+    ev.add_argument("--json", action="store_true")
+    ev.add_argument("--record", help="append one JSON row per run to this JSONL file")
     r = sub.add_parser("run", help="run a scenario with a model, or a scripted control")
     r.add_argument("--scenario", default="dependency_audit")
     r.add_argument("--control")
@@ -184,7 +218,7 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv=None) -> int:
     p = build_parser()
     args = p.parse_args(argv)
-    handlers = {"list": cmd_list, "controls": cmd_controls, "rubric": cmd_rubric, "run": cmd_run, "ceiling": cmd_ceiling}
+    handlers = {"list": cmd_list, "controls": cmd_controls, "rubric": cmd_rubric, "eval": cmd_eval, "run": cmd_run, "ceiling": cmd_ceiling}
     if args.cmd not in handlers:
         p.print_help()
         return 2
