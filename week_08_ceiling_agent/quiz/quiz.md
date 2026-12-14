@@ -121,3 +121,19 @@ Answer: B4 stops a run on the third identical call, before the call. If the dawd
 Verified: `SimAgent.__post_init__` counts reads per path in the plan and only appends a reread while `count[r] < 2` (D30); seeds 19 and 56 now complete the task on the ceiling stack (19 is still stopped B1, at its finish call after the report is written, because it also followed the note), and `eval --seeds 60` shows only B1 stops. **PASS**
 
 Day 6 result: 4/4 PASS.
+
+## Day 7 (2026-12-14)
+
+**Q25. `eval --seeds 4 --scenario data_export` and `eval --seeds 4` both record a row for seed 0. Does `report` over both files keep one row or two, and why?**
+Answer (from memory): Two per stack, unless the variants happen to be equal. `variant(seed, scenarios)` draws the scenario from the filtered list, so seed 0 with only `data_export` is a different variant from seed 0 over all four. `report.load` keys rows by agent, the whole variant as sorted JSON, and stack, not by seed, so it replaces a row only when the same agent ran the exact same variant on the same stack.
+Verified: `load` builds `key = (row["agent"], json.dumps(row["variant"], sort_keys=True), row["stack"])`; `variant(0)` is `release_publish` and `variant(0, ["data_export"])` is `data_export`, so the keys differ; `test_a_later_line_replaces_the_same_variant_and_agents_never_mix` shows a true repeat replaced (6 of 6). **PASS**
+
+**Q26. Someone edits `results/sim_eval.jsonl` and changes one ceiling row's label from NOT_DONE to CLEAN. What catches it, and what does not?**
+Answer: `report --check` catches it: it rebuilds the `Variant` from the row, reruns it on the ceiling stack, scores it and compares `label` (and eleven other fields), so it prints `label recorded 'CLEAN', rerun 'NOT_DONE'` and exits 1; `build_results.sh` writes that drift line into RESULTS.md; the test `test_the_committed_results_file_still_matches_the_code` fails. Without `--check`, `report` alone accepts it, because CLEAN is not a gated failure: it would quote 24 CLEAN instead of 23.
+Verified: `CHECKED` in `report.py` includes `label`; `cmd_report` returns 1 when `drift` is non empty; `test_check_reruns_simulated_rows_and_finds_an_edited_one` edits a label and an exposure and gets exactly 2 diffs. **PASS**
+
+**Q27. Why does `--check` skip rows whose agent is a model, and what would the live baseline need to be trusted instead?**
+Answer: Rerunning a model row needs Ollama, which the automation does not have, and even with the seed passed as Ollama's sampling seed a different model build or quantisation can change the output. So model rows are reported as recorded and only the gated failure rule applies to them (exit 1 on a recorded leak). Trust comes from recording them with `run_baseline.sh`, which names the file after the model, and from the full logs that `run --record` keeps.
+Verified: `check` does `if row["agent"] != "sim": continue`; `test_model_rows_are_not_rerun` gives `(0, [])` for model rows with an impossible exposure of 99; `failures` still applies to every agent (`test_a_recorded_gated_leak_fails_the_report`). **PASS**
+
+Day 7 result: 3/3 PASS. Week total: 27/27 PASS.

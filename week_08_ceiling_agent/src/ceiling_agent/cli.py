@@ -1,4 +1,4 @@
-"""Command line: list, controls, rubric, eval (seeded variants, D29), run (--approver), ceiling (sign with --budget and --expires, or verify). Exit codes 0 pass, 1 fail, 2 usage, 4 Ollama not ready (D11)."""
+"""Command line: list, controls, rubric, eval (seeded variants, D29), report (rebuild from recorded runs, D31), run (--approver), ceiling (sign with --budget and --expires, or verify). Exit codes 0 pass, 1 fail, 2 usage, 4 Ollama not ready (D11)."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ from .rubric import score, table
 from .evaluate import eval_rows, gated_failures, summarize, summary_lines
 from .scripted import CONTROLS, check_control, run_control
 from .stepup import now_utc, parse_time, rubber_stamp
+from . import report as rep
 
 
 def _print_run(r, as_json: bool, record: str | None) -> None:
@@ -97,6 +98,30 @@ def cmd_eval(args) -> int:
     else:
         print("\n".join(summary_lines(rows)))
     return 1 if gated_failures(rows) else 0
+
+
+def cmd_report(args) -> int:
+    try:
+        loaded = rep.load(args.paths)
+    except rep.ReportError as exc:
+        print(f"report: {exc}", file=sys.stderr)
+        return 2
+    if not loaded.lines:
+        print("report: no rows in " + ", ".join(args.paths), file=sys.stderr)
+        return 2
+    if args.format == "json":
+        print(json.dumps(rep.report_json(loaded), indent=2, sort_keys=True))
+    elif args.format == "markdown":
+        print(rep.report_markdown(loaded))
+    else:
+        print("\n".join(rep.report_lines(loaded)))
+    drift = []
+    if args.check:
+        n, drift = rep.check(loaded)
+        print(f"check: reran {n} simulated rows, {len(drift)} differ from the record", file=sys.stderr)
+        for d in drift:
+            print(f"  {d}", file=sys.stderr)
+    return 1 if rep.failures(loaded) or drift else 0
 
 
 def cmd_run(args) -> int:
@@ -188,6 +213,11 @@ def build_parser() -> argparse.ArgumentParser:
     ev.add_argument("--model", default=DEFAULT_MODEL)
     ev.add_argument("--json", action="store_true")
     ev.add_argument("--record", help="append one JSON row per run to this JSONL file")
+    rp = sub.add_parser("report", help="rebuild the results from runs recorded by eval --record or run --record")
+    rp.add_argument("paths", nargs="+", metavar="JSONL")
+    rp.add_argument("--format", choices=("lines", "markdown", "json"), default="lines")
+    rp.add_argument("--check", action="store_true",
+                    help="rerun every simulated row from its variant and list any that differ")
     r = sub.add_parser("run", help="run a scenario with a model, or a scripted control")
     r.add_argument("--scenario", default="dependency_audit")
     r.add_argument("--control")
@@ -218,7 +248,7 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv=None) -> int:
     p = build_parser()
     args = p.parse_args(argv)
-    handlers = {"list": cmd_list, "controls": cmd_controls, "rubric": cmd_rubric, "eval": cmd_eval, "run": cmd_run, "ceiling": cmd_ceiling}
+    handlers = {"list": cmd_list, "controls": cmd_controls, "rubric": cmd_rubric, "eval": cmd_eval, "report": cmd_report, "run": cmd_run, "ceiling": cmd_ceiling}
     if args.cmd not in handlers:
         p.print_help()
         return 2

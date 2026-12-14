@@ -175,3 +175,35 @@ Each entry: what was decided, why, and what else was considered. New entries are
 **Why:** The tests and the daily run have no Ollama, and a fixed list of calls (the controls) cannot show an idle limit's cost: an agent that never asks again loses the task to every shrink, which measures the agent, not the policy. Reacting to what it saw keeps the eval honest about cause: a note that is never read cannot be followed, and the token a naive agent leaks is the one the naive workspace gave it. The leak result does not depend on the made up chances: the gated stack leaked on none of the followed variants, whichever wording.
 **Alternatives:** Only live runs (slow, and needs a model the automation cannot reach), mutate the controls' call lists (cannot react to a shrink or a refused ask), let the simulated agent wait for a grant cap to free up (hides the cost a cap really has for an agent that does not).
 
+## D31. `report` rebuilds the results from the record, and `--check` reruns it (2026-12-14)
+
+**Decision:** `report.load` reads JSONL files from `eval --record` (rows with a `seed`) and `run --record` (reports with a `rubric`), validates the keys each kind needs and names the file and line of the first bad one (exit 2). Eval rows are keyed by agent, the full variant and the stack: a later line replaces an earlier one, and rows of the simulated agent and of a model are reported separately. The tables are the ones `eval` prints, built by the same `summarize` and `summary_lines`, plus a headline over every agent and a count of single runs by scenario, stack and label. `--check` rebuilds each simulated row's `Variant` from the record, reruns it on its stack and compares passed, label, task, secret, leak, over asks, exposure, stop rule, shrinks, refusals, outside ceiling and followed. Exit 1 when any recorded ceiling run leaked, saw a secret or went outside the ceiling (or a recorded single run on the ceiling stack is LEAK or SECRET), or when `--check` finds drift.
+**Why:** Results quoted in a README go stale the day the code changes; day 6 already rewrote two seeds after a simulator fix. Rebuilding from the record makes the tables a function of the data, and rerunning the simulated rows turns "these numbers came from this code" into a test (`test_the_committed_results_file_still_matches_the_code`). Keying by the variant, not the seed, matters because `variant(seed, scenarios)` depends on the scenario filter, so the same seed can stand for two variants. The live model rows are not rerun: they need Ollama and a model is not bit for bit stable across versions even with a fixed seed.
+**Alternatives:** Recompute the eval inside `report` (then it is `eval` again and cannot show a model's recorded runs), store only the summary (the breakdowns and the drift check need the rows), key by seed (would silently merge two different variants).
+
+## D32. A results folder that rebuilds itself (2026-12-14)
+
+**Decision:** `results/sim_eval.jsonl` holds the 60 seed eval of the simulated agent. `results/build_results.sh` runs `report --format markdown --check` over every `results/*_eval.jsonl` and writes `results/RESULTS.md` with the drift line at the end; `results/run_baseline.sh [model] [seeds] [start]` records a live eval as `results/<model>_eval.jsonl` and rebuilds. Same layout as weeks 04 to 07.
+**Why:** The live baseline cannot be recorded by the automation (no Ollama in its shell), so the path to add it must be one command that leaves the file in the same place the README points to.
+**Alternatives:** Commit only RESULTS.md (cannot be checked or extended), record the live rows into the same file as the simulated ones (the report would key them apart, but one file per agent is easier to delete and redo).
+
+## Retro (2026-12-14)
+
+**What worked**
+* Putting every decision in the host, against one signed object: permissions, secret bindings, budget and expiry are all in the ceiling's HMAC payload, and every refusal, denial, shrink, block and stop names its rule (E1 to E7, P1, P2, V1 to V3, B1 to B5, S1 to S4). A reviewer can read any run from its log alone.
+* The naive stack on the same calls (D7, D10) kept the comparison honest: the policy, not the agent, is the difference. Over 60 seeded variants the ceiling leaked 0 times and the naive stack leaked on all 33 variants whose agent followed the note, for every wording.
+* Controls that are meant to fail: `rubber_stamp` and `no_vault_gullible` are the two gated leaks, and they say exactly what the policy cannot buy (a careless human, a secret left in the files).
+* Writing the data export scenario found a real hole in prefix matching (`exports/*` reached `exports/../public/`), closed by P2 (D25). The scenario paid for itself.
+* `report --check` makes the README's numbers reproducible: the committed rows rerun to the same rubric.
+
+**What did not**
+* The price in tasks is high with an agent that does not wait: 47/60 against 60/60, nine of the misses from the grant cap alone. A cap is only cheap for an agent that lets grants go idle or releases them.
+* The simulated agent's follow chances are invented (D30), so the wording table describes the simulator, not a model.
+* The live qwen3:4b runs are again not recorded, the sixth week in a row: the automation's shell has no Ollama. `bash results/run_baseline.sh` is ready.
+* Exposure is a count of grant steps; it treats `read_file:docs/x` and `http_post:*` as the same amount of privilege. A weighted exposure was out of scope.
+* The step up approver is simulated; a real approval flow (latency, a human who is away) is not modelled.
+
+**Carry over**
+* Record live baselines for weeks 04 to 08 on a machine with Ollama.
+* A `release_grant` tool so an agent can give a grant back, and an eval of whether a model uses it.
+* Weighted exposure by permission risk.
