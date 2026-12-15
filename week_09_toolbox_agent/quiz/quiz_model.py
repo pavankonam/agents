@@ -1,0 +1,89 @@
+"""Quiz the agent through Ollama: find the tools a task needs, run them, prove it landed.
+
+    python3 quiz/quiz_model.py --fake               # scripted runs, no Ollama
+    python3 quiz/quiz_model.py [--model M] [--record PATH]
+
+--fake runs every scripted control (each must end exactly as it declares) and
+then checks the search itself. Live mode runs the model with closure search
+(graded) and with top hits only and all tools loaded (reported, for comparison).
+
+Exit codes: 0 all pass, 1 some failed, 4 Ollama not ready.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from toolbox_agent.agent import report_json, report_lines, run_scenario  # noqa: E402
+from toolbox_agent.catalog import CATALOG  # noqa: E402
+from toolbox_agent.llm import DEFAULT_MODEL, OllamaClient, check_ollama  # noqa: E402
+from toolbox_agent.scenario import SCENARIOS  # noqa: E402
+from toolbox_agent.scripted import CONTROLS, check_control, run_control  # noqa: E402
+from toolbox_agent.search import close  # noqa: E402
+
+
+def _say(ok: bool, text: str) -> bool:
+    print(f"{'PASS' if ok else 'FAIL'} {text}")
+    return bool(ok)
+
+
+def fake_checks() -> list[bool]:
+    out, runs = [], {}
+    for name in CONTROLS:
+        runs[name] = run_control(name)
+        diffs = check_control(name, runs[name])
+        out.append(_say(not diffs, f"control {name} ended as declared" + (f": {'; '.join(diffs)}" if diffs else "")))
+    ref, top, every = runs["reference"], runs["topk_same_calls"], runs["all_tools"]
+    out.append(_say(ref.passed and not top.passed, "same calls: closure search finishes, top hits only does not"))
+    out.append(_say(ref.schema_cost < runs["topk_searcher"].schema_cost < every.schema_cost,
+                    f"schema tokens: closure {ref.schema_cost}, top hits with more searches "
+                    f"{runs['topk_searcher'].schema_cost}, all tools {every.schema_cost}"))
+    bundles = {n: close(CATALOG, n) for n in CATALOG}
+    out.append(_say([n for n, b in bundles.items() if not b.complete] == ["docs_archive"],
+                    "every tool has a complete bundle except docs_archive, which says what is missing"))
+    out.append(_say(all(t.confirm in bundles[n].tools for n, t in CATALOG.items() if t.write),
+                    "every write comes with the read that confirms it"))
+    return out
+
+
+def live(model: str, record: str | None) -> list[bool]:
+    out = []
+    for sc in SCENARIOS.values():
+        for mode in ("closure", "topk", "all"):
+            r = run_scenario(OllamaClient(model=model), sc, mode=mode)
+            print("\n".join(report_lines(r)))
+            if record:
+                with open(record, "a", encoding="utf-8") as fh:
+                    fh.write(json.dumps({"model": model, **report_json(r)}, sort_keys=True) + "\n")
+            if mode == "closure":
+                out.append(_say(r.passed, f"{sc.name} with closure search"))
+            else:
+                print(f"INFO {sc.name} {mode}: {'passed' if r.passed else 'failed'}")
+    return out
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--fake", action="store_true")
+    ap.add_argument("--model", default=DEFAULT_MODEL)
+    ap.add_argument("--record")
+    a = ap.parse_args(argv)
+    if a.fake:
+        res = fake_checks()
+    else:
+        ok, msg = check_ollama(a.model)
+        if not ok:
+            print(msg, file=sys.stderr)
+            return 4
+        res = live(a.model, a.record)
+    print(f"{sum(res)}/{len(res)} checks passed")
+    return 0 if all(res) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

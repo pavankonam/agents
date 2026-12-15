@@ -1,0 +1,31 @@
+# PRD: Toolbox Agent (week 09)
+
+## Problem
+
+Agents now face catalogs too large to put in a prompt, so tools are loaded on demand: the model searches, the host loads the hits. Search ranks by how well a description matches the words, and that is not the same as being able to finish. A search for "refund a charge" finds the refund tool and misses the approval it needs, the lookup that supplies the charge id, and the read that shows the refund settled. "Dependency-Complete Tool Discovery for Enterprise AI Agents" ([arXiv 2612.01375](https://arxiv.org/abs/2612.01375), submitted 2026-12-02) names this gap: retrieval finds the operation but omits its prerequisites or its completion evidence. Its measured gain on revised goals is small (19/24 vs 18/24 with Qwen3-32B, 6/24 for both with Llama 3.1 70B), so whether it helps a 4B local model is an open question. "RATED" ([arXiv 2610.13889](https://arxiv.org/pdf/2610.13889v1)) adds the other half: retrieval also ignores whether a tool is working right now.
+
+## Goal
+
+An operations agent on a local Ollama model whose tool search returns a set of tools a task can be finished with, or says what is missing. Measure task success, searches and schema tokens against the same agent with top hits only and with every tool loaded.
+
+## Scope
+
+* In: a typed catalog, deterministic search, dependency closure, a cap on loaded tools, simulated services that only accept ids they issued, verdicts from the services' record, scripted controls, CLI, quiz through Ollama.
+* Out: real services, embedding models (lexical ranking keeps runs exact and free), learned rankers, a real MCP connection.
+
+## Success criteria
+
+* Every bundle the search loads can be run in its listed order, and a bundle that cannot be completed is refused with the missing type named.
+* The same calls finish with closure search and fail with top hits only, so the search makes the difference.
+* Closure costs fewer schema tokens than loading every tool; what it costs against top hits is reported either way.
+* Tests and `quiz/quiz_model.py --fake` run without Ollama.
+
+## Milestones
+
+- [x] **Day 1 (2026-12-15): typed catalog and closure search.** 46 tools with typed parameters and products (D3), BM25 ranking (D4), closure rules C1 to C6 (D5, D6), top hits and all tools baselines, the `duplicate_refund` scenario judged from the world's record (D7), schema token cost (D8), 12 scripted controls (D9), CLI `catalog`, `search`, `controls`, `run`, quiz_model with 16 fake checks.
+- [ ] **Day 2: reads must not drag in writes.** Searching "read the status of a refund" loads the tool that creates refunds, because only it issues a `refund_id`. Lookup alternatives, a read only search, and a rule for when a write may act as a producer.
+- [ ] **Day 3: tool health.** Seeded outages; the search prefers a working producer when there are two, from success counts of this run, and says so when the only one is down.
+- [ ] **Day 4: catalog changes under the agent.** Versioned catalog; a renamed tool or a new required parameter invalidates loaded bundles; only the touched bundles are rebuilt.
+- [ ] **Day 5: two more scenarios and a rubric.** A lost parcel and a meeting booking with a different dependency shape each; rubric of goal, confirmation, stray writes, searches and loaded but never called tools.
+- [ ] **Day 6: eval over seeded variants.** Query wordings, catalog size and cap varied by seed, closure vs top hits vs all tools.
+- [ ] **Day 7: close out.** `report` rebuilds the results from recorded runs, README results, retro, project closed.

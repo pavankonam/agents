@@ -1,0 +1,98 @@
+"""Tool search. `rank` is plain BM25 over names and descriptions; `close` turns a
+hit into a bundle that holds everything needed to run it and to prove it ran."""
+
+from __future__ import annotations
+
+import math
+import re
+from dataclasses import dataclass, field
+
+from .catalog import Tool
+
+STOP = frozenset("a an and at by for from in into is it of on one or that the this to with".split())
+
+
+def words(text: str) -> list[str]:
+    out = []
+    for w in re.findall(r"[a-z0-9]+", text.lower()):
+        if w in STOP:
+            continue
+        out.append(w[:-1] if len(w) > 3 and w.endswith("s") and not w.endswith("ss") else w)
+    return out
+
+
+def rank(catalog: dict[str, Tool], query: str, k: int = 3) -> list[tuple[str, float]]:
+    """Top k tools with a score above zero. Ties break by name, so it is deterministic."""
+    docs = {n: words(n.replace("_", " ") + " " + t.description) for n, t in catalog.items()}
+    if not docs:
+        return []
+    avg = sum(map(len, docs.values())) / len(docs)
+    terms = set(words(query))
+    df = {q: sum(q in d for d in docs.values()) for q in terms}
+    scored = []
+    for name, doc in docs.items():
+        s = 0.0
+        for q in terms:
+            tf = doc.count(q)
+            if tf:
+                idf = math.log(1 + (len(docs) - df[q] + 0.5) / (df[q] + 0.5))
+                s += idf * tf * 2.2 / (tf + 1.2 * (0.25 + 0.75 * len(doc) / avg))
+        if s > 0:
+            scored.append((name, round(s, 4)))
+    return sorted(scored, key=lambda x: (-x[1], x[0]))[:k]
+
+
+@dataclass
+class Bundle:
+    root: str
+    tools: list[str] = field(default_factory=list)   # in an order that can be run
+    why: dict[str, str] = field(default_factory=dict)
+    missing: list[str] = field(default_factory=list)  # types nothing can produce (C4)
+
+    @property
+    def complete(self) -> bool:
+        return not self.missing
+
+
+def _plan(catalog, name, have, path) -> tuple[list[str], dict[str, str], list[str]]:
+    """Producers first, then the tool itself. `path` stops cycles."""
+    order: list[str] = []
+    why: dict[str, str] = {}
+    missing: list[str] = []
+    for need in catalog[name].needs:
+        if need in have or any(need in catalog[t].produces for t in order):
+            continue
+        options = []
+        for p in sorted(catalog):
+            if need in catalog[p].produces and p != name and p not in path:
+                sub = _plan(catalog, p, have, path | {name})
+                options.append((len(sub[2]), len(sub[0]), p, sub))
+        if not options:
+            missing.append(need)
+            continue
+        _, _, producer, (o, w, m) = min(options, key=lambda x: x[:3])
+        for t in o:
+            if t not in order:
+                order.append(t)
+                why[t] = w.get(t) or f"C1 produces {need} for {name}"
+        missing += [x for x in m if x not in missing]
+    order.append(name)
+    return order, why, missing
+
+
+def close(catalog: dict[str, Tool], root: str, have: frozenset[str] = frozenset()) -> Bundle:
+    """C1 producers of every needed id type, recursively; C2 the read that confirms
+    the root write; C4 types with no producer are reported, never hidden."""
+    order, why, missing = _plan(catalog, root, have, frozenset())
+    why[root] = "hit"
+    confirm = catalog[root].confirm
+    if confirm and confirm not in order:
+        # what the plan already yields does not have to be produced again
+        got = have | {t for n in order for t in catalog[n].produces}
+        o, w, m = _plan(catalog, confirm, got, frozenset())
+        for t in o:
+            if t not in order:
+                order.append(t)
+                why[t] = w.get(t) or f"C2 confirms {root}"
+        missing += [x for x in m if x not in missing]
+    return Bundle(root, order, why, missing)
