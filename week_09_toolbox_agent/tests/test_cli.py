@@ -9,9 +9,16 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_catalog_search_controls(capsys):
-    assert cli.main(["catalog"]) == 0 and "46 tools" in capsys.readouterr().out
+    assert cli.main(["catalog"]) == 0 and "50 tools" in capsys.readouterr().out
     assert cli.main(["search", "refund a charge"]) == 0 and "C2 confirms" in capsys.readouterr().out
     assert cli.main(["search", "zzz"]) == 1
+    capsys.readouterr()
+    assert cli.main(["search", "read one shipping label", "--k", "1"]) == 0
+    assert "REFUSED C7: label_id, only from shipping_create_label" in capsys.readouterr().out
+    cli.main(["search", "read one invoice", "--k", "1", "--any-producer"])
+    assert "W billing_create_invoice: C1" in capsys.readouterr().out
+    cli.main(["search", "invoice for a customer", "--read-only"])
+    assert " W " not in capsys.readouterr().out
     assert cli.main(["controls"]) == 0 and "BAD" not in capsys.readouterr().out
 
 

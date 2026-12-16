@@ -21,3 +21,23 @@ Answer: `docs_archive`. Nothing produces `vault_id`, so the bundle is refused wi
 Verified: `test_incomplete_bundle_is_not_loaded`; `catalog` prints the note `docs_archive: nothing produces vault_id`. **PASS**
 
 Day 1 result: 4/4 PASS.
+
+## Day 2 (2026-12-16)
+
+**Q5. Day 1 blamed a missing lookup for reads that load writes. Do the four new lookups fix it without C7?**
+Answer: No. Eight reads were affected and five still are. Four have no lookup. The fifth, `billing_get_invoice`, has one, but the tie on length goes to the name and `billing_create_invoice` sorts first.
+Verified: `test_day1_rules_brought_writes_for_five_reads` lists the same five; `search "read one invoice" --any-producer` prints `W billing_create_invoice: C1`. **PASS**
+
+**Q6. `approvals_request` is a write and still ends up in the refund bundle. Why does C7 allow it?**
+Answer: The root `billing_create_refund` is a write, so `close` passes `writes=True` to the plan, and no read produces `approval_id`. With a read as root the same tool would be left out.
+Verified: `catalog[root].write or not read_first` in `close`; the bundle in `test_refund_bundle_is_complete_and_ordered` is unchanged. **PASS**
+
+**Q7. The agent has requested an approval and then searches "who signed off an approval" without using `have`. What does it get?**
+Answer: `approvals_get`, since the approval id was issued in this run.
+Verified: wrong at first. The search refused it with C7, because only ids named under `have` counted as held. **FAIL**, fixed the same day: the toolbox now checks issued ids before refusing (D14), covered by `test_id_issued_in_this_run_is_not_refused_as_write_only`. Rechecked: `approvals_get` is loaded. **PASS after fix**
+
+**Q8. An agent asks "invoice for a customer" for a question and leaves `read_only` out. Does C7 protect it?**
+Answer: No. The best hit is `billing_create_invoice`, a write, so it is loaded as the root. Only `read_only` removes it from the hits.
+Verified: the `vague_query` control fails with a stray write and `vague_read_only` passes; D13 states the gap. **PASS**
+
+Day 2 result: 3/4 PASS at first, 4/4 after the fix.

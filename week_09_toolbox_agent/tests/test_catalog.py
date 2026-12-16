@@ -1,8 +1,13 @@
 from toolbox_agent.catalog import CATALOG, Tool, check_catalog, schema_tokens
 
 
-def test_catalog_has_one_known_gap():
-    assert check_catalog(CATALOG) == ["docs_archive: nothing produces vault_id"]
+def test_catalog_has_known_gaps_only():
+    assert check_catalog(CATALOG) == [
+        "docs_archive: nothing produces vault_id",
+        "approvals_get: only a write issues approval_id (C7)",
+        "shipping_get_label: only a write issues label_id (C7)",
+        "shipping_get_claim: only a write issues claim_id (C7)",
+        "stock_get_reservation: only a write issues reservation_id (C7)"]
 
 
 def test_needs_skips_plain_types_and_repeats():

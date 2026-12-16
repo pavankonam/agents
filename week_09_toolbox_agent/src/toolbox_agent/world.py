@@ -19,6 +19,10 @@ class World:
         }
         self.approvals: dict[str, dict] = {}
         self.refunds: dict[str, dict] = {}
+        self.invoices = {
+            "inv_287": {"customer": "cus_204", "amount": 31.0, "state": "paid", "due": "2026-11-15"},
+            "inv_310": {"customer": "cus_204", "amount": 64.0, "state": "open", "due": "2026-12-30"},
+        }
 
     def issue(self, type_: str, value: str) -> str:
         self.issued.setdefault(type_, set()).add(value)
@@ -79,3 +83,30 @@ class World:
 
     def _billing_get_refund(self, a):
         return {"refund_id": a["refund_id"], "status": "settled", **self.refunds[a["refund_id"]]}
+
+    def _billing_list_refunds(self, a):
+        mine = [r for r, d in self.refunds.items() if self.charges[d["charge_id"]]["customer"] == a["customer_id"]]
+        return {"refunds": [{"refund_id": self.issue("refund_id", r), **self.refunds[r]} for r in mine]}
+
+    def _billing_list_invoices(self, a):
+        # no due date here, so the invoice itself has to be read
+        rows = [{"invoice_id": self.issue("invoice_id", i), "amount": d["amount"], "state": d["state"]}
+                for i, d in self.invoices.items() if d["customer"] == a["customer_id"]]
+        return {"invoices": rows}
+
+    def _billing_create_invoice(self, a):
+        iid = self.issue("invoice_id", f"inv_{309 + len(self.invoices)}")
+        self.invoices[iid] = {"customer": a["customer_id"], "amount": a["amount"], "state": "open",
+                              "due": "2027-01-15"}
+        return {"invoice_id": iid, "state": "open"}
+
+    def _billing_get_invoice(self, a):
+        d = self.invoices[a["invoice_id"]]
+        return {"invoice_id": a["invoice_id"], **{k: v for k, v in d.items() if k != "customer"}}
+
+    def _billing_void_invoice(self, a):
+        d = self.invoices[a["invoice_id"]]
+        if d["state"] != "open":
+            return {"error": f"the invoice is {d['state']}, only an open one can be voided", "rule": "V2"}
+        d["state"] = "void"
+        return {"invoice_id": a["invoice_id"], "state": "void"}

@@ -59,11 +59,14 @@ CATALOG: dict[str, Tool] = {t.name: t for t in [
     _t("billing_create_refund", "Refund a charge back to the card it came from",
        "charge_id:charge_id approval_id:approval_id amount:amount", "refund_id", True, "billing_get_refund"),
     _t("billing_get_refund", "Read the status of one refund", "refund_id:refund_id"),
+    _t("billing_list_refunds", "List refunds a customer has received", "customer_id:customer_id", "refund_id"),
     _t("billing_refund_report", "Monthly report of refund totals by reason", "month:date"),
     _t("billing_refund_policy", "Read the written refund policy for a product line", "product_line:text"),
     _t("billing_create_invoice", "Create an invoice for a customer", "customer_id:customer_id amount:amount",
        "invoice_id", True, "billing_get_invoice"),
     _t("billing_get_invoice", "Read one invoice", "invoice_id:invoice_id"),
+    _t("billing_list_invoices", "List invoices sent to a customer, paid or open", "customer_id:customer_id",
+       "invoice_id"),
     _t("billing_void_invoice", "Void an unpaid invoice", "invoice_id:invoice_id", "", True, "billing_get_invoice"),
     _t("billing_apply_credit", "Give store credit to a customer", "customer_id:customer_id amount:amount",
        "credit_id", True, "billing_list_credits"),
@@ -103,12 +106,14 @@ CATALOG: dict[str, Tool] = {t.name: t for t in [
     _t("mail_send", "Send an email to a customer", "customer_id:customer_id subject:text body:text",
        "message_id", True, "mail_get_status"),
     _t("mail_get_status", "Read the delivery status of an email", "message_id:message_id"),
+    _t("mail_list_sent", "List emails already sent to a customer", "customer_id:customer_id", "message_id"),
     # people and calendar
     _t("people_find_user", "Find a teammate by name", "name:text", "user_id"),
     _t("calendar_free_slots", "List free meeting slots of a teammate", "user_id:user_id day:date", "slot_id"),
     _t("calendar_book", "Book a meeting in a free slot", "slot_id:slot_id title:text", "event_id", True,
        "calendar_get_event"),
     _t("calendar_get_event", "Read one calendar event", "event_id:event_id"),
+    _t("calendar_list_events", "List calendar events of a teammate on a day", "user_id:user_id day:date", "event_id"),
     # documents; nothing here issues a vault_id, on purpose (C4)
     _t("docs_search", "Search internal documents by words", "query:text", "doc_id"),
     _t("docs_read", "Read one internal document", "doc_id:doc_id"),
@@ -129,4 +134,7 @@ def check_catalog(catalog: dict[str, Tool]) -> list[str]:
             out.append(f"{tool.name}: confirm tool {tool.confirm} does not exist")
         elif tool.confirm and catalog[tool.confirm].write:
             out.append(f"{tool.name}: confirm tool {tool.confirm} is a write")
+    looked_up = {t for tool in catalog.values() if not tool.write for t in tool.produces}
+    out += [f"{tool.name}: only a write issues {t} (C7)" for tool in catalog.values() if not tool.write
+            for t in tool.needs if t in made - looked_up]
     return out

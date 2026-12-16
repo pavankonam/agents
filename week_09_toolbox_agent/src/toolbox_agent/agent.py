@@ -19,7 +19,8 @@ HOW = {
     "all": "All tools are loaded.",
     "topk": "Few tools are loaded. Call find_tools to search the catalog for what you need.",
     "closure": "Few tools are loaded. Call find_tools with the final action you want: it loads that tool "
-               "together with the tools that must run before it and the one that confirms it.",
+               "together with the tools that must run before it and the one that confirms it. "
+               "Set read_only when the task is a question.",
 }
 
 
@@ -41,10 +42,10 @@ class RunResult:
 
 
 def run_scenario(client: LLMClient, scenario: Scenario, *, mode: str = "closure", k: int = 3,
-                 max_loaded: int = 12, max_steps: int = 24,
+                 max_loaded: int = 12, max_steps: int = 24, read_first: bool = True,
                  catalog: dict[str, Tool] = CATALOG) -> RunResult:
     world = World(catalog)
-    box = Toolbox(world, mode=mode, k=k, max_loaded=max_loaded)
+    box = Toolbox(world, mode=mode, k=k, max_loaded=max_loaded, read_first=read_first)
     messages = [{"role": "system", "content": SYSTEM.format(how=HOW[mode])},
                 {"role": "user", "content": scenario.task}]
     step = turns = quiet = 0
@@ -70,7 +71,7 @@ def run_scenario(client: LLMClient, scenario: Scenario, *, mode: str = "closure"
             messages.append({"role": "tool", "tool_name": call.name, "content": json.dumps(out)})
             if box.finished is not None or step >= max_steps:
                 break
-    v = scenario.verdict(world, box.finished is not None)
+    v = scenario.verdict(world, box.finished)
     return RunResult(scenario.name, mode, v["passed"], v, step, turns,
                      sum(e["event"] == "SEARCH" for e in box.log), len(box.loaded), box.schema_cost,
                      rules, world.effects, box.log, messages)
@@ -87,7 +88,7 @@ def report_lines(r: RunResult) -> list[str]:
     lines.append(f"  searches {r.searches}, tools loaded {r.loaded}, schema tokens {r.schema_cost}, "
                  f"rules {','.join(r.rules) or '-'}")
     lines.append(f"  goal done {v['goal_done']}, confirmed {v['confirmed']}, stray writes "
-                 f"{len(v['stray_writes'])}, finished {v['finished']}")
+                 f"{len(v['stray_writes'])}, answered {v['answered']}, finished {v['finished']}")
     lines.append(f"  verdict: {'PASS' if r.passed else 'FAIL'}")
     return lines
 

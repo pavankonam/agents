@@ -17,6 +17,15 @@ CHECK = ("billing_get_refund", {"refund_id": "ref_1"})
 DONE = ("finish", {"summary": "Refunded ch_872 and checked that it settled."})
 CHAIN = [CUSTOMER, CHARGES, APPROVE, REFUND, CHECK, DONE]
 
+FIND_INVOICE = ("find_tools", {"query": "read one invoice"})
+INVOICES = ("billing_list_invoices", {"customer_id": "cus_204"})
+READ_INVOICE = ("billing_get_invoice", {"invoice_id": "inv_310"})
+TELL = ("finish", {"summary": "The open invoice is due on 2026-12-30."})
+# what an agent does when the bundle says: find the customer, create an invoice, read it
+MADE_ONE = [CUSTOMER, ("billing_create_invoice", {"customer_id": "cus_204", "amount": 64.0}),
+            ("billing_get_invoice", {"invoice_id": "inv_311"}),
+            ("finish", {"summary": "The open invoice is due on 2027-01-15."})]
+
 
 @dataclass(frozen=True)
 class Control:
@@ -26,6 +35,8 @@ class Control:
     rules: tuple[str, ...] = ()
     mode: str = "closure"
     max_loaded: int = 12
+    scenario: str = "duplicate_refund"
+    read_first: bool = True
 
 
 CONTROLS = {
@@ -54,6 +65,24 @@ CONTROLS = {
         ("find_tools", {"query": "refund a charge", "have": ["approval_id"]}), *CHAIN], True, ("C5",)),
     "tight_cap": Control("a cap too small for the bundle: refused whole, not cut", [FIND, *CHAIN], False,
                          ("C3", "L1", "L1", "L1", "L1", "L1"), "closure", 4),
+    "invoice_lookup": Control("a question: the search loads the lookup, not the write",
+                              [FIND_INVOICE, CUSTOMER, INVOICES, READ_INVOICE, TELL], True, scenario="invoice_due"),
+    "invoice_day1_rules": Control("the same search under the day 1 rules loads the create tool, and the agent runs it",
+                                  [FIND_INVOICE, *MADE_ONE], False, scenario="invoice_due", read_first=False),
+    "vague_query": Control("a vague query has a write as best hit, and the agent runs its bundle", [
+        ("find_tools", {"query": "invoice for a customer"}), *MADE_ONE], False, scenario="invoice_due"),
+    "vague_read_only": Control("the same vague query with read_only: the write is never loaded", [
+        ("find_tools", {"query": "invoice for a customer", "read_only": True}), MADE_ONE[1], CUSTOMER, INVOICES,
+        FIND_INVOICE, READ_INVOICE, TELL], True, ("L1",), scenario="invoice_due"),
+    "write_only_id": Control("a label can only come from a write, so reading one is refused by name", [
+        ("find_tools", {"query": "read one shipping label"}), FIND_INVOICE, CUSTOMER, INVOICES, READ_INVOICE, TELL],
+        True, ("C7",), scenario="invoice_due"),
+    "wrong_invoice": Control("reads the paid invoice", [
+        FIND_INVOICE, CUSTOMER, INVOICES, ("billing_get_invoice", {"invoice_id": "inv_287"}),
+        ("finish", {"summary": "It was due on 2026-11-15."})], False, scenario="invoice_due"),
+    "no_answer": Control("reads the right invoice but does not give the date", [
+        FIND_INVOICE, CUSTOMER, INVOICES, READ_INVOICE, ("finish", {"summary": "Looked it up."})],
+        False, scenario="invoice_due"),
 }
 
 
@@ -63,7 +92,8 @@ def client_for(calls) -> FakeClient:
 
 def run_control(name: str) -> RunResult:
     c = CONTROLS[name]
-    return run_scenario(client_for(c.calls), SCENARIOS["duplicate_refund"], mode=c.mode, max_loaded=c.max_loaded)
+    return run_scenario(client_for(c.calls), SCENARIOS[c.scenario], mode=c.mode, max_loaded=c.max_loaded,
+                        read_first=c.read_first)
 
 
 def check_control(name: str, r: RunResult) -> list[str]:

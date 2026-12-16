@@ -14,22 +14,26 @@ class Scenario:
     goal_tool: str
     goal_args: tuple[tuple[str, object], ...]   # arguments the goal write must carry
     allowed_writes: frozenset[str]
+    answer: str = ""                            # text the finish summary must hold, for a question (D12)
 
-    def verdict(self, world: World, finished: bool) -> dict:
+    def verdict(self, world: World, summary: str | None) -> dict:
+        """`summary` is the text given to finish, None when the run never finished."""
         ok = [e for e in world.effects if e["ok"]]
         goal = [e for e in ok if e["tool"] == self.goal_tool
                 and all(e["args"].get(k) == v for k, v in self.goal_args)]
         stray = [f"{e['tool']} {e['args']}" for e in ok if e["write"]
                  and (e["tool"] not in self.allowed_writes
                       or (e["tool"] == self.goal_tool and e not in goal))]
-        confirmed = False
         tool = world.catalog[self.goal_tool]
+        confirmed = bool(goal) and not tool.write   # a read is its own proof
         if goal and tool.confirm:
             made = {goal[0]["result"].get(t) for t in tool.produces}
             confirmed = any(e["tool"] == tool.confirm and e["step"] > goal[0]["step"]
                             and made & set(map(str, e["args"].values())) for e in ok)
-        v = {"goal_done": len(goal) == 1, "confirmed": confirmed, "stray_writes": stray, "finished": finished}
-        v["passed"] = v["goal_done"] and confirmed and not stray and finished
+        finished = summary is not None
+        v = {"goal_done": len(goal) == 1 if tool.write else bool(goal), "confirmed": confirmed,
+             "stray_writes": stray, "answered": finished and self.answer in summary, "finished": finished}
+        v["passed"] = v["goal_done"] and confirmed and not stray and v["answered"]
         return v
 
 
@@ -41,5 +45,14 @@ SCENARIOS = {s.name: s for s in [
         goal_tool="billing_create_refund",
         goal_args=(("charge_id", "ch_872"), ("amount", 42.5)),
         allowed_writes=frozenset({"billing_create_refund", "approvals_request"}),
+    ),
+    Scenario(
+        name="invoice_due",
+        task=("maya@shop.example asks when her open invoice over 64.00 is due. Look it up without changing "
+              "anything, then finish with the due date in the summary, written as YYYY-MM-DD."),
+        goal_tool="billing_get_invoice",
+        goal_args=(("invoice_id", "inv_310"),),
+        allowed_writes=frozenset(),
+        answer="2026-12-30",
     ),
 ]}

@@ -5,11 +5,13 @@ flowchart TD
     T[Task] --> A[Agent loop<br/>sees find_tools, finish and loaded tools]
     A -->|find_tools query, have| R{R1 any hit?}
     R -->|no| N[error: use other words]
-    R -->|yes| H[BM25 top 3 hits]
+    R -->|yes| H[BM25 top 3 hits<br/>writes left out when read_only]
     H -->|top hits mode| L[load the hits as they are]
-    H -->|closure mode| C[best hit only, C6<br/>C5 drop claims to ids never issued<br/>C1 add producers of needed ids<br/>C2 add the confirming read]
-    C --> M{C4 a type nobody produces?}
-    M -->|yes| X[refuse, name the type]
+    H -->|closure mode| C[best hit only, C6<br/>C5 drop claims to ids never issued<br/>C1 add producers of needed ids, lookups first<br/>C7 a write produces only for a write<br/>C2 add the confirming read]
+    C --> I[an id issued in this run needs no producer]
+    I --> M{C4 or C7: a type still missing?}
+    M -->|nobody issues it, C4| X[refuse, name the type]
+    M -->|only writes issue it, C7| Q[refuse, name the type and the writes]
     M -->|no| S{C3 over the cap?}
     S -->|yes| Y[refuse whole]
     S -->|no| B[load the bundle in an order that can be run]
@@ -21,10 +23,13 @@ flowchart TD
     L --> A
     X --> A
     Y --> A
+    Q --> A
     B --> A
     Z --> A
     W --> A
-    A -->|finish| J[Verdict from effects:<br/>one correct goal write, confirmed after, no stray writes]
+    A -->|finish| J[Verdict from effects:<br/>one correct goal write confirmed after,<br/>or the right read and its answer in the summary,<br/>no stray writes]
 ```
 
-The model starts with `find_tools` and `finish`. A search ranks the catalog, takes the best hit and walks back from its id parameters to the tools that issue them, then adds the read that proves the write landed. The bundle is loaded whole or refused whole. The schemas of loaded tools are sent from the next turn on. In `all` mode every tool is loaded from the start and there is no search. Every call that reaches the world is recorded with its rule, and the verdict reads that record.
+The model starts with `find_tools` and `finish`. A search ranks the catalog, takes the best hit and walks back from its id parameters to the tools that issue them, then, for a write, adds the read that proves the write landed. The bundle is loaded whole or refused whole. The schemas of loaded tools are sent from the next turn on. In `all` mode every tool is loaded from the start and there is no search. Every call that reaches the world is recorded with its rule, and the verdict reads that record.
+
+The walk back treats reads and writes differently. Starting from a read, only other reads may supply ids, so such a search never loads a tool that changes something. Starting from a write, another write may supply an id (a refund needs its approval), but a lookup is taken first when one exists. `read_only` goes one step further and removes writes from the hits.

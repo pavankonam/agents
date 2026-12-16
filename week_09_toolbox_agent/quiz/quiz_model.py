@@ -44,8 +44,16 @@ def fake_checks() -> list[bool]:
                     f"schema tokens: closure {ref.schema_cost}, top hits with more searches "
                     f"{runs['topk_searcher'].schema_cost}, all tools {every.schema_cost}"))
     bundles = {n: close(CATALOG, n) for n in CATALOG}
-    out.append(_say([n for n, b in bundles.items() if not b.complete] == ["docs_archive"],
-                    "every tool has a complete bundle except docs_archive, which says what is missing"))
+    refused = {n: b.refusal for n, b in bundles.items() if not b.complete}
+    out.append(_say(refused == {"docs_archive": "C4", "approvals_get": "C7", "shipping_get_label": "C7",
+                                "shipping_get_claim": "C7", "stock_get_reservation": "C7"},
+                    "five tools are refused: one id nobody issues (C4), four that only a write issues (C7)"))
+    reads = [n for n, t in CATALOG.items() if not t.write]
+    old, new = (sum(any(CATALOG[t].write for t in close(CATALOG, n, read_first=rf).tools) for n in reads)
+                for rf in (False, True))
+    out.append(_say((old, new) == (5, 0), f"reads whose bundle holds a write: {old} under day 1 rules, {new} now"))
+    out.append(_say(runs["invoice_lookup"].passed and not runs["invoice_day1_rules"].passed,
+                    "same search on a question: lookup with C7, an invoice nobody asked for without it"))
     out.append(_say(all(t.confirm in bundles[n].tools for n, t in CATALOG.items() if t.write),
                     "every write comes with the read that confirms it"))
     return out
