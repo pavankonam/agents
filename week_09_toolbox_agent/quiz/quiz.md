@@ -41,3 +41,23 @@ Answer: No. The best hit is `billing_create_invoice`, a write, so it is loaded a
 Verified: the `vague_query` control fails with a stray write and `vague_read_only` passes; D13 states the gap. **PASS**
 
 Day 2 result: 3/4 PASS at first, 4/4 after the fix.
+
+## Day 3 (2026-12-17)
+
+**Q9. `billing_list_invoices` is down and the agent searches "void an invoice". `billing_create_invoice` also issues an `invoice_id` and the root is a write. Is it used?**
+Answer (from memory): No. Plans are compared by missing types, then writes, then tools that are down. The lookup that is down has fewer writes, so it stays in the plan and the bundle is refused with H2.
+Verified: the tuple in `_plan` is (missing, changes, down, length, name); `test_a_write_never_stands_in_for_a_lookup_that_is_down`; `search "void an invoice" --down billing_list_invoices` prints `REFUSED H2`. **PASS**
+
+**Q10. The search refused with H2 because `crm_find_customer` is down. Can the agent still reach that tool, or is it locked out for the rest of the run?**
+Answer: It can. A tool is only marked after being called, so it is loaded already, and H2 does not unload anything. One answer sets the streak to zero and the next search loads the bundle as usual.
+Verified: the `down_then_back` control passes with rules O1, O1, H2; `test_search_refuses_names_and_loads_nothing` finds the loaded list unchanged. **PASS**
+
+**Q11. Does health raise the number of finished refunds in the sweep?**
+Answer: Not with the default agent: 67 with health, 69 without. H1 wins 10 runs and H2 loses 12. With four last tries it is 76 against 69.
+Verified: `outages` and `outages --last-tries 4` print these numbers, and `test_sweep_numbers_in_the_readme` pins them. **PASS**
+
+**Q12. An agent sends a wrong sum to `approvals_request` twice and gets V2 both times. Is the tool now down?**
+Answer: No. V2 comes from a working service, so it counts as an answer and resets the streak. Only O1 counts as a failure, and V1 is not counted at all.
+Verified: `Health.record`; `test_down_after_two_in_a_row_and_one_answer_clears_it`. **PASS**
+
+Day 3 result: 4/4 PASS.

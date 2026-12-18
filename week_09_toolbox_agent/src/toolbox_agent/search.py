@@ -52,6 +52,7 @@ class Bundle:
     why: dict[str, str] = field(default_factory=dict)
     missing: list[str] = field(default_factory=list)  # types the bundle cannot get
     only_writes: dict[str, list[str]] = field(default_factory=dict)  # missing type: writes that issue it (C7)
+    down: list[str] = field(default_factory=list)     # tools in the bundle that are down (H2)
 
     @property
     def complete(self) -> bool:
@@ -59,15 +60,17 @@ class Bundle:
 
     @property
     def refusal(self) -> str | None:
-        """C4 if some type has no producer at all, C7 if a write would be the only way."""
+        """C4 if some type has no producer at all, C7 if a write would be the only way,
+        H2 if the bundle is whole but holds a tool that is down."""
         if self.complete:
-            return None
+            return "H2" if self.down else None
         return "C7" if all(t in self.only_writes for t in self.missing) else "C4"
 
 
-def _plan(catalog, name, have, path, writes, read_first) -> tuple[list[str], dict[str, str], list[str]]:
+def _plan(catalog, name, have, path, writes, read_first, down=frozenset()) -> tuple[list[str], dict[str, str], list[str]]:
     """Producers first, then the tool itself. `path` stops cycles. `writes` says whether a
-    write may produce; `read_first` prefers the plan with fewer writes."""
+    write may produce; `read_first` prefers the plan with fewer writes. Tools that are `down`
+    count after writes: a write never stands in for a lookup that is down (D17)."""
     order: list[str] = []
     why: dict[str, str] = {}
     missing: list[str] = []
@@ -77,36 +80,39 @@ def _plan(catalog, name, have, path, writes, read_first) -> tuple[list[str], dic
         options = []
         for p in sorted(catalog):
             if need in catalog[p].produces and p != name and p not in path and (writes or not catalog[p].write):
-                sub = _plan(catalog, p, have, path | {name}, writes, read_first)
+                sub = _plan(catalog, p, have, path | {name}, writes, read_first, down)
                 changes = sum(catalog[t].write for t in sub[0]) if read_first else 0
-                options.append((len(sub[2]), changes, len(sub[0]), p, sub))
+                options.append((len(sub[2]), changes, sum(t in down for t in sub[0]), len(sub[0]), p, sub))
         if not options:
             missing.append(need)
             continue
-        *_, producer, (o, w, m) = min(options, key=lambda x: x[:4])
+        *_, producer, (o, w, m) = min(options, key=lambda x: x[:5])
+        usual = min(options, key=lambda x: x[:2] + x[3:5])[4]
+        note = f" (H1 {usual} is not usable now)" if usual != producer else ""
         for t in o:
             if t not in order:
                 order.append(t)
-                why[t] = w.get(t) or f"C1 produces {need} for {name}"
+                why[t] = w.get(t) or f"C1 produces {need} for {name}{note}"
         missing += [x for x in m if x not in missing]
     order.append(name)
     return order, why, missing
 
 
 def close(catalog: dict[str, Tool], root: str, have: frozenset[str] = frozenset(),
-          read_first: bool = True) -> Bundle:
+          read_first: bool = True, down: frozenset[str] = frozenset()) -> Bundle:
     """C1 producers of every needed id type, recursively; C2 the read that confirms
     the root write; C4 types with no producer are reported, never hidden; C7 a write
     produces only for a root that is a write, and only when no lookup can.
-    `read_first=False` gives the day 1 rules, kept as a baseline (D13)."""
+    H1 a producer that is down gives way to one that works; H2 if none does, the bundle
+    is marked with the tools that are down. `read_first=False` gives the day 1 rules, kept as a baseline (D13)."""
     order, why, missing = _plan(catalog, root, have, frozenset(),
-                                catalog[root].write or not read_first, read_first)
+                                catalog[root].write or not read_first, read_first, down)
     why[root] = "hit"
     confirm = catalog[root].confirm
     if confirm and confirm not in order:
         # what the plan already yields does not have to be produced again
         got = have | {t for n in order for t in catalog[n].produces}
-        o, w, m = _plan(catalog, confirm, got, frozenset(), not read_first, read_first)
+        o, w, m = _plan(catalog, confirm, got, frozenset(), not read_first, read_first, down)
         for t in o:
             if t not in order:
                 order.append(t)
@@ -114,4 +120,5 @@ def close(catalog: dict[str, Tool], root: str, have: frozenset[str] = frozenset(
         missing += [x for x in m if x not in missing]
     writers = {t: sorted(n for n in catalog if catalog[n].write and n != root and t in catalog[n].produces)
                for t in missing}
-    return Bundle(root, order, why, missing, {t: w for t, w in writers.items() if w})
+    return Bundle(root, order, why, missing, {t: w for t, w in writers.items() if w},
+                  [t for t in order if t in down])

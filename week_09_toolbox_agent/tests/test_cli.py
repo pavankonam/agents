@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_catalog_search_controls(capsys):
-    assert cli.main(["catalog"]) == 0 and "50 tools" in capsys.readouterr().out
+    assert cli.main(["catalog"]) == 0 and "51 tools" in capsys.readouterr().out
     assert cli.main(["search", "refund a charge"]) == 0 and "C2 confirms" in capsys.readouterr().out
     assert cli.main(["search", "zzz"]) == 1
     capsys.readouterr()

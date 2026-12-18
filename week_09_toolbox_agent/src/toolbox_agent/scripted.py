@@ -16,6 +16,7 @@ REFUND = ("billing_create_refund", {"charge_id": "ch_872", "approval_id": "apr_1
 CHECK = ("billing_get_refund", {"refund_id": "ref_1"})
 DONE = ("finish", {"summary": "Refunded ch_872 and checked that it settled."})
 CHAIN = [CUSTOMER, CHARGES, APPROVE, REFUND, CHECK, DONE]
+DETOUR = [("orders_search", {"customer_id": "cus_204"}), ("orders_get_payment", {"order_id": "ord_55"})]
 
 FIND_INVOICE = ("find_tools", {"query": "read one invoice"})
 INVOICES = ("billing_list_invoices", {"customer_id": "cus_204"})
@@ -37,6 +38,8 @@ class Control:
     max_loaded: int = 12
     scenario: str = "duplicate_refund"
     read_first: bool = True
+    outages: tuple[tuple[str, int | None], ...] = ()   # (tool, first calls that fail; None: all)
+    use_health: bool = True
 
 
 CONTROLS = {
@@ -83,6 +86,21 @@ CONTROLS = {
     "no_answer": Control("reads the right invoice but does not give the date", [
         FIND_INVOICE, CUSTOMER, INVOICES, READ_INVOICE, ("finish", {"summary": "Looked it up."})],
         False, scenario="invoice_due"),
+    "charges_down": Control("the charge list is down: the second search goes through the order",
+                            [FIND, CUSTOMER, CHARGES, CHARGES, FIND, *DETOUR, *CHAIN[2:]], True,
+                            ("O1", "O1", "H1"), outages=(("billing_list_charges", None),)),
+    "charges_down_no_health": Control("the same calls when the search ignores health: the same bundle again",
+                                      [FIND, CUSTOMER, CHARGES, CHARGES, FIND, *DETOUR, *CHAIN[2:]], False,
+                                      ("O1", "O1", "L1", "L1", "V1", "V1", "V1"),
+                                      outages=(("billing_list_charges", None),), use_health=False),
+    "one_blip": Control("one failure is not an outage: retry, no detour",
+                        [FIND, CUSTOMER, CHARGES, *CHAIN[1:]], True, ("O1",), outages=(("billing_list_charges", 1),)),
+    "only_source_down": Control("the only customer lookup is down: refused by name, the agent says so", [
+        FIND, CUSTOMER, CUSTOMER, FIND, CUSTOMER, ("finish", {"summary": "Not done: crm_find_customer is down."})],
+        False, ("O1", "O1", "H2", "O1"), outages=(("crm_find_customer", None),)),
+    "down_then_back": Control("the one more try named by the refusal works, and the chain goes on",
+                              [FIND, CUSTOMER, CUSTOMER, FIND, *CHAIN], True, ("O1", "O1", "H2"),
+                              outages=(("crm_find_customer", 2),)),
 }
 
 
@@ -93,7 +111,7 @@ def client_for(calls) -> FakeClient:
 def run_control(name: str) -> RunResult:
     c = CONTROLS[name]
     return run_scenario(client_for(c.calls), SCENARIOS[c.scenario], mode=c.mode, max_loaded=c.max_loaded,
-                        read_first=c.read_first)
+                        read_first=c.read_first, outages=dict(c.outages), use_health=c.use_health)
 
 
 def check_control(name: str, r: RunResult) -> list[str]:

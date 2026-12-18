@@ -12,13 +12,23 @@ flowchart TD
     I --> M{C4 or C7: a type still missing?}
     M -->|nobody issues it, C4| X[refuse, name the type]
     M -->|only writes issue it, C7| Q[refuse, name the type and the writes]
-    M -->|no| S{C3 over the cap?}
+    M -->|no| D{H1 is a tool down?<br/>two failures in a row in this run}
+    D -->|yes, another route works| S
+    D -->|yes, no other route| K[H2 refuse, name the tools that are down]
+    D -->|no| S{C3 over the cap?}
     S -->|yes| Y[refuse whole]
     S -->|no| B[load the bundle in an order that can be run]
     A -->|any other tool| G{L1 loaded?}
     G -->|no| Z[refuse]
     G -->|yes| V{V1 parameters and issued ids<br/>V2 service rules}
-    V --> W[World runs or refuses it, effect recorded]
+    V --> O{O1 service answers?}
+    O -->|yes| W[World runs or refuses it, effect recorded]
+    O -->|no| P[error, no effect]
+    W --> U[health counts of this run]
+    P --> U
+    U -.-> D
+    P --> A
+    K --> A
     N --> A
     L --> A
     X --> A
@@ -33,3 +43,5 @@ flowchart TD
 The model starts with `find_tools` and `finish`. A search ranks the catalog, takes the best hit and walks back from its id parameters to the tools that issue them, then, for a write, adds the read that proves the write landed. The bundle is loaded whole or refused whole. The schemas of loaded tools are sent from the next turn on. In `all` mode every tool is loaded from the start and there is no search. Every call that reaches the world is recorded with its rule, and the verdict reads that record.
 
 The walk back treats reads and writes differently. Starting from a read, only other reads may supply ids, so such a search never loads a tool that changes something. Starting from a write, another write may supply an id (a refund needs its approval), but a lookup is taken first when one exists. `read_only` goes one step further and removes writes from the hits.
+
+Every call that reaches a service updates the health counts. Two failures in a row mark a tool as down, and its next error tells the model to search again. The walk back then takes another producer if one works (H1). If none does, the bundle is refused with the names of the tools that are down (H2). A write is never chosen to replace a lookup that is down. One answer from the tool clears the mark.

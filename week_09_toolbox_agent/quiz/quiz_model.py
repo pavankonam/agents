@@ -25,6 +25,7 @@ from toolbox_agent.llm import DEFAULT_MODEL, OllamaClient, check_ollama  # noqa:
 from toolbox_agent.scenario import SCENARIOS  # noqa: E402
 from toolbox_agent.scripted import CONTROLS, check_control, run_control  # noqa: E402
 from toolbox_agent.search import close  # noqa: E402
+from toolbox_agent.simulated import sweep  # noqa: E402
 
 
 def _say(ok: bool, text: str) -> bool:
@@ -56,6 +57,17 @@ def fake_checks() -> list[bool]:
                     "same search on a question: lookup with C7, an invoice nobody asked for without it"))
     out.append(_say(all(t.confirm in bundles[n].tools for n, t in CATALOG.items() if t.write),
                     "every write comes with the read that confirms it"))
+    out.append(_say(runs["charges_down"].passed and not runs["charges_down_no_health"].passed,
+                    "charge list down, same calls: the search finds the detour only when it looks at health"))
+    void = close(CATALOG, "billing_void_invoice", down=frozenset({"billing_list_invoices"}))
+    out.append(_say(void.refusal == "H2" and "billing_create_invoice" not in void.tools,
+                    "a lookup that is down is never replaced by a write that issues the same id"))
+    one, more = sweep(100), sweep(100, last_tries=4)
+    out.append(_say(one["health"]["failed_calls"] < one["plain"]["failed_calls"] and one["health"]["failed_calls"] < more["health"]["failed_calls"]
+                    and more["only_health"] > more["only_plain"],
+                    f"100 outage seeds: {one['health']['failed_calls']} failed calls with health, "
+                    f"{one['plain']['failed_calls']} without; at equal patience health passes "
+                    f"{more['only_health']} more and loses {more['only_plain']}"))
     return out
 
 

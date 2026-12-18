@@ -79,6 +79,8 @@ CATALOG: dict[str, Tool] = {t.name: t for t in [
     # orders and shipping
     _t("orders_search", "Search orders of a customer", "customer_id:customer_id", "order_id"),
     _t("orders_get", "Read the lines and state of one order", "order_id:order_id"),
+    # the second way to a charge_id, so health has something to choose from (D16)
+    _t("orders_get_payment", "Show how an order was paid", "order_id:order_id", "charge_id"),
     _t("orders_cancel", "Cancel an order that has not shipped", "order_id:order_id", "", True, "orders_get"),
     _t("orders_change_address", "Change the delivery address of an order", "order_id:order_id address:text",
        "", True, "orders_get"),

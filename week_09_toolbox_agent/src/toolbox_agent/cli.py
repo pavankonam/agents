@@ -8,10 +8,12 @@ import sys
 
 from .agent import report_json, report_lines, run_scenario
 from .catalog import CATALOG, check_catalog
+from .health import seeded_outages
 from .llm import DEFAULT_MODEL, OllamaClient, check_ollama
 from .scenario import SCENARIOS
 from .scripted import CONTROLS, check_control, run_control
 from .search import close, rank
+from .simulated import sweep
 from .toolbox import MODES
 
 
@@ -24,11 +26,18 @@ def main(argv=None) -> int:
     s.add_argument("--k", type=int, default=3)
     s.add_argument("--read-only", action="store_true", help="leave writes out of the hits")
     s.add_argument("--any-producer", action="store_true", help="day 1 rules: a write may produce for a read")
+    s.add_argument("--down", action="append", default=[], metavar="TOOL", help="treat this tool as down")
+    o = sub.add_parser("outages", help="seeded outages, the same simulated agent with and without health, no Ollama")
+    o.add_argument("--seeds", type=int, default=200)
+    o.add_argument("--rate", type=float, default=0.15)
+    o.add_argument("--last-tries", type=int, default=1, help="calls the agent still makes after an H2 refusal")
     sub.add_parser("controls", help="run every scripted control, no Ollama")
     r = sub.add_parser("run", help="run a task with a local model, or one control")
     r.add_argument("--scenario", choices=sorted(SCENARIOS), default="duplicate_refund")
     r.add_argument("--mode", choices=MODES, default="closure")
     r.add_argument("--any-producer", action="store_true", help="day 1 rules: a write may produce for a read")
+    r.add_argument("--outage-seed", type=int, help="seeded outages for this run")
+    r.add_argument("--no-health", action="store_true", help="the search ignores which tools failed")
     r.add_argument("--control", choices=sorted(CONTROLS))
     r.add_argument("--model", default=DEFAULT_MODEL)
     r.add_argument("--json", action="store_true")
@@ -43,23 +52,39 @@ def main(argv=None) -> int:
             print(f"note: {p}")
         return 0
     if a.cmd == "search":
+        unknown = sorted(set(a.down) - set(CATALOG))
+        if unknown:
+            print(f"no such tool: {', '.join(unknown)}", file=sys.stderr)
+            return 2
         hits = rank(CATALOG, a.query, a.k, a.read_only)
         for name, score in hits:
-            b = close(CATALOG, name, read_first=not a.any_producer)
+            b = close(CATALOG, name, read_first=not a.any_producer, down=frozenset(a.down))
             print(f"{score:>7.3f} {name}" + (f"  REFUSED {b.refusal}: {', '.join(b.missing)}" if b.missing else "")
-                  + "".join(f", only from {', '.join(w)}" for w in b.only_writes.values()))
+                  + "".join(f", only from {', '.join(w)}" for w in b.only_writes.values())
+                  + (f"  REFUSED H2: {', '.join(b.down)} down" if b.refusal == "H2" else ""))
             for t in b.tools:
                 print(f"          {'W' if CATALOG[t].write else 'R'} {t}: {b.why[t]}")
         if not hits:
             print("no match (R1)")
         return 0 if hits else 1
+    if a.cmd == "outages":
+        if min(a.seeds, a.last_tries) < 1 or not 0 < a.rate <= 1:
+            print("--seeds and --last-tries must be at least 1 and --rate above 0, at most 1", file=sys.stderr)
+            return 2
+        res = sweep(a.seeds, a.rate, a.last_tries)
+        print(f"{res['hit']} of {res['seeds']} seeds hit a tool the refund can use")
+        for key in ("health", "plain"):
+            x = res[key]
+            print(f"{key:<7} passed {x['passed']:>3}  failed calls {x['failed_calls']:>4}  steps {x['steps']:>5}")
+        print(f"only health passed {res['only_health']}, only plain passed {res['only_plain']}")
+        return 0
     if a.cmd == "controls":
         bad = 0
         for name, c in CONTROLS.items():
             res = run_control(name)
             diffs = check_control(name, res)
             bad += bool(diffs)
-            print(f"{'ok ' if not diffs else 'BAD'} {name:<18} {res.mode:<8} {'PASS' if res.passed else 'FAIL'} "
+            print(f"{'ok ' if not diffs else 'BAD'} {name:<22} {res.mode:<8} {'PASS' if res.passed else 'FAIL'} "
                   f"searches {res.searches} loaded {res.loaded:>2} schema tokens {res.schema_cost:>6} "
                   f"rules {','.join(res.rules) or '-'}  ({c.about})" + (f" {diffs}" if diffs else ""))
         return 1 if bad else 0
@@ -72,6 +97,7 @@ def main(argv=None) -> int:
             print(msg, file=sys.stderr)
             return 4
         res = run_scenario(OllamaClient(model=a.model), SCENARIOS[a.scenario], mode=a.mode,
-                           read_first=not a.any_producer)
+                           read_first=not a.any_producer, use_health=not a.no_health,
+                           outages=None if a.outage_seed is None else seeded_outages(CATALOG, a.outage_seed))
     print(json.dumps(report_json(res), indent=2) if a.json else "\n".join(report_lines(res)))
     return 0 if res.passed else 1

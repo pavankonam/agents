@@ -3,12 +3,17 @@ verdict is read from `effects`, never from what the model says (D7)."""
 
 from __future__ import annotations
 
+from collections import Counter
+
 from .catalog import PLAIN, Tool
+from .health import Outages
 
 
 class World:
-    def __init__(self, catalog: dict[str, Tool]):
+    def __init__(self, catalog: dict[str, Tool], outages: Outages | None = None):
         self.catalog = catalog
+        self.outages = outages or {}
+        self.asked: Counter[str] = Counter()   # calls that reached each service
         self.issued: dict[str, set[str]] = {}
         self.effects: list[dict] = []
         self.customers = {"maya@shop.example": "cus_204"}
@@ -30,7 +35,7 @@ class World:
 
     def call(self, name: str, args: dict, step: int) -> dict:
         tool = self.catalog[name]
-        out = self._check(tool, args) or getattr(self, f"_{name}", self._other)(args)
+        out = self._check(tool, args) or self._outage(name) or getattr(self, f"_{name}", self._other)(args)
         self.effects.append({"step": step, "tool": name, "args": args, "write": tool.write,
                              "ok": "error" not in out, "rule": out.get("rule", "-"), "result": out})
         return out
@@ -49,6 +54,15 @@ class World:
                 return {"error": f"unknown {t} {args[p]!r}: ids come from tool results", "rule": "V1"}
         return None
 
+    def _outage(self, name: str) -> dict | None:
+        """O1: the service does not answer. The call has no effect, a write is not half done."""
+        self.asked[name] += 1
+        if name in self.outages:
+            fails = self.outages[name]
+            if fails is None or self.asked[name] <= fails:
+                return {"error": f"{name}: service unavailable", "rule": "O1"}
+        return None
+
     def _other(self, args: dict) -> dict:
         return {"ok": True, "records": []}
 
@@ -60,6 +74,15 @@ class World:
         rows = [{"charge_id": self.issue("charge_id", c), **{k: v for k, v in d.items() if k != "customer"}}
                 for c, d in self.charges.items() if d["customer"] == a["customer_id"]]
         return {"charges": rows}
+
+    def _orders_search(self, a):
+        mine = sorted({d["order"] for d in self.charges.values() if d["customer"] == a["customer_id"]})
+        return {"orders": [{"order_id": self.issue("order_id", o)} for o in mine]}
+
+    def _orders_get_payment(self, a):
+        rows = [{"charge_id": self.issue("charge_id", c), "amount": d["amount"], "date": d["date"]}
+                for c, d in self.charges.items() if d["order"] == a["order_id"]]
+        return {"order_id": a["order_id"], "charges": rows}
 
     def _approvals_request(self, a):
         if a["amount"] != self.charges[a["charge_id"]]["amount"]:
