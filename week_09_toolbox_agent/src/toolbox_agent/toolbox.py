@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 from .catalog import Tool, schema_tokens
+from .changes import diff
 from .health import Health
 from .search import close, rank
 from .world import World
 
 MODES = ("closure", "topk", "all")
+# what the host does when the catalog changes: rebuild touched bundles, only refresh the
+# schemas of loaded tools, or go on with the catalog it read at the start
+SYNCS = ("rebuild", "refresh", "stale")
 
 FIND = {"type": "function", "function": {
     "name": "find_tools",
@@ -27,9 +31,14 @@ FINISH = {"type": "function", "function": {
 
 class Toolbox:
     def __init__(self, world: World, *, mode: str = "closure", k: int = 3, max_loaded: int = 12,
-                 read_first: bool = True, use_health: bool = True):
+                 read_first: bool = True, use_health: bool = True,
+                 sync: str | None = None):
         if mode not in MODES:
             raise ValueError(f"mode must be one of {', '.join(MODES)}")
+        # bundles only exist in closure search, the baselines can do no more than refresh
+        self.sync_mode = sync or ("rebuild" if mode == "closure" else "refresh")
+        if self.sync_mode not in SYNCS or (self.sync_mode == "rebuild" and mode != "closure"):
+            raise ValueError(f"sync must be one of {', '.join(SYNCS)}, and rebuild needs closure search")
         self.world, self.mode, self.k, self.max_loaded = world, mode, k, max_loaded
         self.read_first = read_first
         # only the closure search acts on health; top hits and all tools stay plain baselines
@@ -37,6 +46,9 @@ class Toolbox:
         self.health = Health()
         self.catalog: dict[str, Tool] = world.catalog
         self.loaded: list[str] = list(self.catalog) if mode == "all" else []
+        self.bundles: dict[str, dict] = {}     # best hit: its tools and how it was asked for
+        self.ran: set[str] = set()             # tools that gave a result in this run
+        self.outdated: set[str] = set()        # tools the model still knows in their old shape (K3)
         self.log: list[dict] = []
         self.schema_cost = 0
         self.finished: str | None = None
@@ -47,6 +59,7 @@ class Toolbox:
 
     def turn(self) -> list[dict]:
         """Schemas for one model turn; their cost is paid on every turn (D8)."""
+        self.outdated.clear()      # from here on the model has seen the new schemas
         s = self.schemas()
         self.schema_cost += schema_tokens(s)
         return s
@@ -57,6 +70,14 @@ class Toolbox:
         if name == "finish":
             self.finished = str(args.get("summary", ""))
             return {"ok": True}
+        note = self._sync(step)
+        out = self._call(name, args, step)
+        return {**out, "catalog_changed": note} if note else out
+
+    def _call(self, name: str, args: dict, step: int) -> dict:
+        if name in self.outdated:
+            self.log.append({"step": step, "event": "REFUSE", "rule": "K3", "tool": name})
+            return {"error": f"{name} changed after you were shown it, so this call was not sent", "rule": "K3"}
         if name == "find_tools" and self.mode != "all":
             return self.find(args, step)
         if name not in self.loaded:
@@ -64,6 +85,8 @@ class Toolbox:
             return {"error": f"{name} is not loaded: use find_tools first", "rule": "L1"}
         out = self.world.call(name, args, step)
         self.health.record(name, out)
+        if "error" not in out:
+            self.ran.add(name)
         if self.use_health and out.get("rule") == "O1" and name in self.health.down:
             out = {**out, "health": f"{self.health.counts(name)}: call find_tools again, "
                                     "it looks for a way around tools that are down"}
@@ -102,7 +125,12 @@ class Toolbox:
             out["ignored_have"] = {"types": ignored, "rule": "C5"}
         # C6: only the best hit is loaded; the others are named and can be searched for
         out["also_found"] = [n for n, _ in hits[1:]]
-        name = hits[0][0]
+        out["bundle"], out["loaded"] = self._offer(hits[0][0], held, read_only)
+        return out
+
+    def _offer(self, name: str, held: frozenset[str], read_only: bool) -> tuple[dict, list[str]]:
+        """Build the bundle of one hit and load it whole, or say why not."""
+        loaded: list[str] = []
         down = self.health.down if self.use_health else frozenset()
         b = close(self.catalog, name, held, self.read_first or read_only, down)
         # an id this run already issued needs no producer, even when the model did not mention it
@@ -124,9 +152,49 @@ class Toolbox:
         elif len(set(self.loaded) | set(b.tools)) > self.max_loaded:
             row.update(refused="C3", size=len(b.tools))
         else:
-            out["loaded"] = self._load(b.tools)
+            loaded = self._load(b.tools)
+            self.bundles[name] = {"tools": b.tools, "held": held | got, "read_only": read_only}
             row["why"] = b.why
             if any("(H1 " in w for w in b.why.values()):
                 row["rerouted"] = "H1"
-        out["bundle"] = row
-        return out
+        return row, loaded
+
+    def _sync(self, step: int) -> dict | None:
+        """Catch up with a changed catalog. Returns what the model has to know, None if nothing
+        it can see has changed. Only bundles that hold a touched tool are built again (K1)."""
+        new = self.world.catalog
+        if new is self.catalog or self.sync_mode == "stale":
+            return None
+        d = diff(self.catalog, new)
+        seen = set(self.loaded)
+        self.catalog = new
+        self.outdated |= (d.gone | d.reshaped) & seen
+        self.loaded = list(new) if self.mode == "all" else [n for n in self.loaded if n in new]
+        note: dict = {"version": self.world.version, "gone": sorted(d.gone & seen),
+                      "new_parameters": sorted(d.reshaped & seen)}
+        rows: list[dict] = []
+        if self.sync_mode == "rebuild":
+            note["renamed"] = {o: n for o, n in d.renamed.items() if o in seen}
+            self.ran |= {n for o, n in d.renamed.items() if o in self.ran}
+            rows = [self._rebuild(root, d.renamed.get(root, root)) for root, b in list(self.bundles.items())
+                    if d.touched & set(b["tools"])]
+            note["bundles"] = rows
+        if not rows and not (d.gone | d.reshaped) & seen:
+            return None
+        note["rules"] = sorted({"K2" if "refused" in r else "K1" for r in rows})
+        self.log.append({"step": step, "event": "CHANGE", "rule": ",".join(note["rules"]) or "-", **note,
+                         "loaded": [n for r in rows for n in r["loaded"]]})
+        return note
+
+    def _rebuild(self, root: str, name: str) -> dict:
+        """What is left to do for a bundle under the new catalog: an id type this run has issued
+        counts as held, so nothing that already ran is asked for again (D21)."""
+        was = self.bundles.pop(root)
+        if name not in self.catalog:
+            return {"for": root, "refused": "C4", "missing": [root], "loaded": []}
+        held = was["held"] | {t for t, ids in self.world.issued.items() if ids}
+        row, loaded = self._offer(name, frozenset(held), was["read_only"])
+        if row.get("refused") not in (None, "H2") and not any(name in b["tools"] for b in self.bundles.values()):
+            # it cannot be finished any more; H2 leaves it loaded, since that one may pass
+            self.loaded = [n for n in self.loaded if n != name]
+        return {**row, "loaded": loaded, "already_ran": [n for n in row["run_in_order"] if n in self.ran]}

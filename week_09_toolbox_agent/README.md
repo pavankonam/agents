@@ -4,7 +4,9 @@ An operations agent that starts with no tools and searches a catalog of 51. A pl
 
 A search whose best hit is a read never loads a tool that changes something. A tool that keeps failing in this run is routed around, or named when nothing else can do its part.
 
-Status: day 3 of 7 (tool health). See [PRD.md](PRD.md) for the plan, [decision.md](decision.md) for the reasoning and [flow.md](flow.md) for the diagram.
+If the catalog changes while the agent works, only the bundles that hold a changed tool are built again.
+
+Status: day 4 of 7 (catalog changes). See [PRD.md](PRD.md) for the plan, [decision.md](decision.md) for the reasoning and [flow.md](flow.md) for the diagram.
 
 ## Rules
 
@@ -14,13 +16,16 @@ Status: day 3 of 7 (tool health). See [PRD.md](PRD.md) for the plan, [decision.m
 | C1 | Add the producer of every needed id type, recursively |
 | C2 | Add the read that confirms the hit, when the hit is a write |
 | C3 | Refuse a bundle that would pass the cap (12 loaded tools) |
-| C4 | Refuse a bundle that needs an id type nothing produces |
+| C4 | Refuse a bundle that needs an id type nothing produces, or a write whose confirming read does not exist |
 | C5 | Ignore a claim to hold an id that no tool issued |
 | C6 | Load the best hit only, name the others |
 | C7 | A write may issue ids only for a write, and only when no lookup can. A read whose id only a write issues is refused, with the writes named |
 | H1 | A producer that is down (two service failures in a row) gives way to one that works |
 | H2 | No other way: the bundle is refused and the tools that are down are named |
 | O1 | The service did not answer; the call had no effect |
+| K1 | The catalog changed: a bundle that holds a touched tool is built again, for what is left to do |
+| K2 | It cannot be built again: the model hears what is gone, and the best hit is unloaded (kept if a tool is only down) |
+| K3 | A call written for an old schema is not sent |
 | L1 | Only loaded tools can be called |
 | V1, V2 | Bad parameters or ids never issued; service rules |
 
@@ -35,14 +40,16 @@ PYTHONPATH=src python3 -m toolbox_agent catalog
 PYTHONPATH=src python3 -m toolbox_agent search "refund a charge"       # hits and bundles, no Ollama
 PYTHONPATH=src python3 -m toolbox_agent search "invoice for a customer" --read-only
 PYTHONPATH=src python3 -m toolbox_agent search "read one invoice" --any-producer   # day 1 rules, for comparison
-PYTHONPATH=src python3 -m toolbox_agent controls                       # 24 scripted controls, no Ollama
+PYTHONPATH=src python3 -m toolbox_agent controls                       # 30 scripted controls, no Ollama
 PYTHONPATH=src python3 -m toolbox_agent search "refund a charge" --down billing_list_charges
 PYTHONPATH=src python3 -m toolbox_agent outages                        # 200 outage seeds, simulated agent, no Ollama
+PYTHONPATH=src python3 -m toolbox_agent drift                          # 120 catalog changes, simulated agent, no Ollama
 PYTHONPATH=src python3 -m toolbox_agent run --control topk_same_calls  # one control with its log
 PYTHONPATH=src python3 -m toolbox_agent run                            # live run, closure search
 PYTHONPATH=src python3 -m toolbox_agent run --mode topk                # live run, top hits only
 PYTHONPATH=src python3 -m toolbox_agent run --scenario invoice_due     # live run, a question
 PYTHONPATH=src python3 -m toolbox_agent run --outage-seed 7            # live run with seeded outages
+PYTHONPATH=src python3 -m toolbox_agent run --change param:billing_create_refund:ticket_id:ticket_id@4   # live run, catalog changes at step 4
 python3 -m pytest -q
 python3 quiz/quiz_model.py --fake
 python3 quiz/quiz_model.py --model qwen3:4b
@@ -94,5 +101,15 @@ Outages (`outages`, 200 seeds, 129 of them hit a tool the refund can use). The s
 | uses health | 4 | 76 | 418 | 1287 |
 
 So health does not raise the pass rate by itself. Rerouting (H1) wins 10 runs in which the charge list never comes back. Stopping after one more try (H2) saves 187 failed calls and loses 12 runs to outages that would have passed. With four last tries the losses drop to 3, where the agent had used up its three searches. These are simulated runs: the agent, the 15% outage rate and the even split between lasting and passing outages are all chosen here.
+
+Catalog changes (`drift`): each of the five refund tools is renamed, given a new required id, given a new required text, or removed, in force from step 2 to 7. That is 120 runs per row with the same simulated agent:
+
+| When the catalog changes, the host | Passed | Searches | Refused calls | Refunds never confirmed | Schema tokens |
+| --- | --- | --- | --- | --- | --- |
+| rebuilds the touched bundles | 107 | 120 | 21 | 1 | 462363 |
+| only refreshes the schemas | 107 | 174 | 58 | 5 | 520239 |
+| keeps the old catalog | 60 | 240 | 180 | 20 | 554880 |
+
+Rebuilding does not finish more runs than refreshing, because this agent searches again after a refused call. It takes fewer calls, and it holds a refund back when the read that would confirm it has been withdrawn. All 13 failures in the first two rows are removals of a tool nothing else can replace. The grid changes one tool per run.
 
 Known gap: without `read_only`, a vague question can still hit a write. Whether a small model sets the flag is for the live runs to show. Health is only learned from calls in the same run, so every run pays for the first two failures itself.

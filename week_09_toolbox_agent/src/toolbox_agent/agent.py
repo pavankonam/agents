@@ -7,6 +7,7 @@ import json
 from dataclasses import dataclass, field
 
 from .catalog import CATALOG, Tool
+from .changes import Change
 from .health import Outages
 from .llm import LLMClient
 from .scenario import Scenario
@@ -22,7 +23,8 @@ HOW = {
     "closure": "Few tools are loaded. Call find_tools with the final action you want: it loads that tool "
                "together with the tools that must run before it and the one that confirms it. "
                "Set read_only when the task is a question. If a tool keeps failing, call find_tools again: "
-               "it knows which tools are down.",
+               "it knows which tools are down. If a result holds catalog_changed, tools have changed: "
+               "go on with the tools as it lists them.",
 }
 
 
@@ -47,10 +49,11 @@ class RunResult:
 def run_scenario(client: LLMClient, scenario: Scenario, *, mode: str = "closure", k: int = 3,
                  max_loaded: int = 12, max_steps: int = 24, read_first: bool = True,
                  outages: Outages | None = None, use_health: bool = True,
+                 changes: tuple[Change, ...] = (), sync: str | None = None,
                  catalog: dict[str, Tool] = CATALOG) -> RunResult:
-    world = World(catalog, outages)
+    world = World(catalog, outages, changes)
     box = Toolbox(world, mode=mode, k=k, max_loaded=max_loaded, read_first=read_first,
-                  use_health=use_health)
+                  use_health=use_health, sync=sync)
     messages = [{"role": "system", "content": SYSTEM.format(how=HOW[mode])},
                 {"role": "user", "content": scenario.task}]
     step = turns = quiet = 0
@@ -70,10 +73,12 @@ def run_scenario(client: LLMClient, scenario: Scenario, *, mode: str = "closure"
         quiet = 0
         for call in resp.tool_calls:
             step += 1
+            world.advance(step)
             out = box.call(call.name, call.arguments, step)
             rules += [r for r in [out.get("rule"), out.get("ignored_have", {}).get("rule"),
                                   out.get("bundle", {}).get("refused"),
-                                  out.get("bundle", {}).get("rerouted")] if r]
+                                  out.get("bundle", {}).get("rerouted"),
+                                  *out.get("catalog_changed", {}).get("rules", [])] if r]
             messages.append({"role": "tool", "tool_name": call.name, "content": json.dumps(out)})
             if box.finished is not None or step >= max_steps:
                 break
@@ -85,8 +90,8 @@ def run_scenario(client: LLMClient, scenario: Scenario, *, mode: str = "closure"
 
 def report_lines(r: RunResult) -> list[str]:
     lines = [f"scenario {r.scenario}  mode {r.mode}  steps {r.steps}"]
-    rows = [(e["step"], f"{e['event']} {e.get('query') or e.get('tool')} -> "
-                        f"{', '.join(e.get('loaded', [])) or e.get('rule') or 'nothing loaded'}") for e in r.log]
+    rows = [(e["step"], f"{e['event']} {e.get('query') or e.get('tool') or 'catalog version %s' % e.get('version')} -> "
+                        f"{', '.join(e.get('loaded') or []) or e.get('rule') or 'nothing loaded'}") for e in r.log]
     rows += [(e["step"], f"{'ok' if e['ok'] else 'NO'} {e['tool']} {json.dumps(e['args'])} [{e['rule']}]")
              for e in r.effects]
     lines += [f"  step {s:>2} {text}" for s, text in sorted(rows, key=lambda x: x[0])]

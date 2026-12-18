@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from .agent import RunResult, run_scenario
+from .changes import parse_change
 from .llm import FakeClient, LLMResponse, ToolCall
 from .scenario import SCENARIOS
 
@@ -27,6 +28,11 @@ MADE_ONE = [CUSTOMER, ("billing_create_invoice", {"customer_id": "cus_204", "amo
             ("billing_get_invoice", {"invoice_id": "inv_311"}),
             ("finish", {"summary": "The open invoice is due on 2027-01-15."})]
 
+RENAMED = "rename:billing_list_charges:billing_search_payments@3"
+TICKET = "param:billing_create_refund:ticket_id:ticket_id@4"
+TICKETED = [("tickets_search", {"query": "charged twice"}),
+            (REFUND[0], {**REFUND[1], "ticket_id": "tic_18"}), CHECK, DONE]
+
 
 @dataclass(frozen=True)
 class Control:
@@ -40,6 +46,8 @@ class Control:
     read_first: bool = True
     outages: tuple[tuple[str, int | None], ...] = ()   # (tool, first calls that fail; None: all)
     use_health: bool = True
+    changes: tuple[str, ...] = ()                      # KIND:TOOL[:VALUE]@STEP
+    sync: str | None = None
 
 
 CONTROLS = {
@@ -101,6 +109,23 @@ CONTROLS = {
     "down_then_back": Control("the one more try named by the refusal works, and the chain goes on",
                               [FIND, CUSTOMER, CUSTOMER, FIND, *CHAIN], True, ("O1", "O1", "H2"),
                               outages=(("crm_find_customer", 2),)),
+    "renamed": Control("the charge list is renamed as it is called: the host says what it is called now",
+                       [FIND, CUSTOMER, CHARGES, ("billing_search_payments", CHARGES[1]), *CHAIN[2:]], True,
+                       ("K3", "K1"), changes=(RENAMED,)),
+    "renamed_stale": Control("the same calls when the host goes on with its old catalog",
+                             [FIND, CUSTOMER, CHARGES, ("billing_search_payments", CHARGES[1]), *CHAIN[2:]], False,
+                             ("V1", "L1", "V1", "V1", "V1"), changes=(RENAMED,), sync="stale"),
+    "new_required_id": Control("a refund now needs a ticket: the rebuilt bundle brings the ticket search",
+                               [FIND, *CHAIN[:3], *TICKETED], True, ("K1",), changes=(TICKET,)),
+    "new_id_refresh_only": Control("the same calls when the host refreshes schemas but rebuilds nothing",
+                                   [FIND, *CHAIN[:3], *TICKETED], False, ("L1", "V1", "V1"),
+                                   changes=(TICKET,), sync="refresh"),
+    "unrelated_change": Control("a calendar tool is renamed and a description reworded: no word of it to the model",
+                                [FIND, *CHAIN], True, changes=("rename:calendar_book:calendar_reserve@3",
+                                                               "describe:billing_get_refund:Show a refund@4")),
+    "approval_removed": Control("the approval tool is withdrawn: the refund is unloaded and the agent says so", [
+        FIND, CUSTOMER, CHARGES, APPROVE, REFUND, ("finish", {"summary": "Not done: no tool gives an approval now."})],
+        False, ("K3", "K2", "L1"), changes=("remove:approvals_request@4",)),
 }
 
 
@@ -111,7 +136,8 @@ def client_for(calls) -> FakeClient:
 def run_control(name: str) -> RunResult:
     c = CONTROLS[name]
     return run_scenario(client_for(c.calls), SCENARIOS[c.scenario], mode=c.mode, max_loaded=c.max_loaded,
-                        read_first=c.read_first, outages=dict(c.outages), use_health=c.use_health)
+                        read_first=c.read_first, outages=dict(c.outages), use_health=c.use_health,
+                        changes=tuple(map(parse_change, c.changes)), sync=c.sync)
 
 
 def check_control(name: str, r: RunResult) -> list[str]:

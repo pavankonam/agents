@@ -50,7 +50,7 @@ class Bundle:
     root: str
     tools: list[str] = field(default_factory=list)   # in an order that can be run
     why: dict[str, str] = field(default_factory=dict)
-    missing: list[str] = field(default_factory=list)  # types the bundle cannot get
+    missing: list[str] = field(default_factory=list)  # types the bundle cannot get, or a confirming read that is gone
     only_writes: dict[str, list[str]] = field(default_factory=dict)  # missing type: writes that issue it (C7)
     down: list[str] = field(default_factory=list)     # tools in the bundle that are down (H2)
 
@@ -109,7 +109,9 @@ def close(catalog: dict[str, Tool], root: str, have: frozenset[str] = frozenset(
                                 catalog[root].write or not read_first, read_first, down)
     why[root] = "hit"
     confirm = catalog[root].confirm
-    if confirm and confirm not in order:
+    if confirm and confirm not in catalog:
+        missing.append(confirm)        # nothing can prove the write landed any more: C4 too (D22)
+    elif confirm and confirm not in order:
         # what the plan already yields does not have to be produced again
         got = have | {t for n in order for t in catalog[n].produces}
         o, w, m = _plan(catalog, confirm, got, frozenset(), not read_first, read_first, down)

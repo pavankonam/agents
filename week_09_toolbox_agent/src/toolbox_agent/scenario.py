@@ -19,16 +19,16 @@ class Scenario:
     def verdict(self, world: World, summary: str | None) -> dict:
         """`summary` is the text given to finish, None when the run never finished."""
         ok = [e for e in world.effects if e["ok"]]
-        goal = [e for e in ok if e["tool"] == self.goal_tool
+        goal = [e for e in ok if e["service"] == self.goal_tool
                 and all(e["args"].get(k) == v for k, v in self.goal_args)]
         stray = [f"{e['tool']} {e['args']}" for e in ok if e["write"]
-                 and (e["tool"] not in self.allowed_writes
-                      or (e["tool"] == self.goal_tool and e not in goal))]
-        tool = world.catalog[self.goal_tool]
+                 and (e["service"] not in self.allowed_writes
+                      or (e["service"] == self.goal_tool and e not in goal))]
+        tool = world.first[self.goal_tool]   # a rename during the run changes nothing here
         confirmed = bool(goal) and not tool.write   # a read is its own proof
         if goal and tool.confirm:
             made = {goal[0]["result"].get(t) for t in tool.produces}
-            confirmed = any(e["tool"] == tool.confirm and e["step"] > goal[0]["step"]
+            confirmed = any(e["service"] == tool.confirm and e["step"] > goal[0]["step"]
                             and made & set(map(str, e["args"].values())) for e in ok)
         finished = summary is not None
         v = {"goal_done": len(goal) == 1 if tool.write else bool(goal), "confirmed": confirmed,

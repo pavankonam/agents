@@ -8,13 +8,14 @@ import sys
 
 from .agent import report_json, report_lines, run_scenario
 from .catalog import CATALOG, check_catalog
+from .changes import apply_change, parse_change
 from .health import seeded_outages
 from .llm import DEFAULT_MODEL, OllamaClient, check_ollama
 from .scenario import SCENARIOS
 from .scripted import CONTROLS, check_control, run_control
 from .search import close, rank
-from .simulated import sweep
-from .toolbox import MODES
+from .simulated import drift, sweep
+from .toolbox import MODES, SYNCS
 
 
 def main(argv=None) -> int:
@@ -31,6 +32,7 @@ def main(argv=None) -> int:
     o.add_argument("--seeds", type=int, default=200)
     o.add_argument("--rate", type=float, default=0.15)
     o.add_argument("--last-tries", type=int, default=1, help="calls the agent still makes after an H2 refusal")
+    sub.add_parser("drift", help="every catalog change to the refund chain, the same simulated agent, no Ollama")
     sub.add_parser("controls", help="run every scripted control, no Ollama")
     r = sub.add_parser("run", help="run a task with a local model, or one control")
     r.add_argument("--scenario", choices=sorted(SCENARIOS), default="duplicate_refund")
@@ -38,6 +40,9 @@ def main(argv=None) -> int:
     r.add_argument("--any-producer", action="store_true", help="day 1 rules: a write may produce for a read")
     r.add_argument("--outage-seed", type=int, help="seeded outages for this run")
     r.add_argument("--no-health", action="store_true", help="the search ignores which tools failed")
+    r.add_argument("--change", action="append", default=[], metavar="KIND:TOOL[:VALUE]@STEP",
+                   help="change the catalog during the run, for example param:billing_create_refund:ticket_id:ticket_id@4")
+    r.add_argument("--sync", choices=SYNCS, help="what the host does about a change (default: rebuild with closure)")
     r.add_argument("--control", choices=sorted(CONTROLS))
     r.add_argument("--model", default=DEFAULT_MODEL)
     r.add_argument("--json", action="store_true")
@@ -78,6 +83,13 @@ def main(argv=None) -> int:
             print(f"{key:<7} passed {x['passed']:>3}  failed calls {x['failed_calls']:>4}  steps {x['steps']:>5}")
         print(f"only health passed {res['only_health']}, only plain passed {res['only_plain']}")
         return 0
+    if a.cmd == "drift":
+        for sync, kinds in drift().items():
+            for kind, x in kinds.items():
+                print(f"{sync:<8} {kind:<9} passed {x['passed']:>2} of {x['runs']}  searches {x['searches']:>3}  "
+                      f"refused calls {x['refused_calls']:>3}  steps {x['steps']:>3}  "
+                      f"refunds never confirmed {x['unconfirmed']}  schema tokens {x['schema_tokens']}")
+        return 0
     if a.cmd == "controls":
         bad = 0
         for name, c in CONTROLS.items():
@@ -92,12 +104,22 @@ def main(argv=None) -> int:
     if a.control:
         res = run_control(a.control)
     else:
+        try:
+            changes = tuple(sorted(map(parse_change, a.change), key=lambda c: c.step))
+            after = CATALOG
+            for c in changes:
+                after = apply_change(after, c)
+            if a.sync == "rebuild" and a.mode != "closure":
+                raise ValueError("--sync rebuild needs --mode closure")
+        except ValueError as e:
+            print(e, file=sys.stderr)
+            return 2
         ok, msg = check_ollama(a.model)
         if not ok:
             print(msg, file=sys.stderr)
             return 4
         res = run_scenario(OllamaClient(model=a.model), SCENARIOS[a.scenario], mode=a.mode,
-                           read_first=not a.any_producer, use_health=not a.no_health,
+                           read_first=not a.any_producer, changes=changes, sync=a.sync, use_health=not a.no_health,
                            outages=None if a.outage_seed is None else seeded_outages(CATALOG, a.outage_seed))
     print(json.dumps(report_json(res), indent=2) if a.json else "\n".join(report_lines(res)))
     return 0 if res.passed else 1

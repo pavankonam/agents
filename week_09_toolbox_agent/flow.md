@@ -18,7 +18,14 @@ flowchart TD
     D -->|no| S{C3 over the cap?}
     S -->|yes| Y[refuse whole]
     S -->|no| B[load the bundle in an order that can be run]
-    A -->|any other tool| G{L1 loaded?}
+    A -->|any call| E{catalog changed?<br/>compare old and new}
+    E -->|a loaded tool is touched| F{K1 rebuild the touched bundles<br/>for what is left to do}
+    F -->|works| AA[load new tools, tell the model<br/>what is gone, renamed and left]
+    F -->|cannot be done| BB[K2 name what is gone, unload the hit]
+    AA --> A
+    BB --> A
+    E -->|no, or nothing the model has loaded| G{L1 loaded?}
+    E -->|call uses an old schema, K3| Z
     G -->|no| Z[refuse]
     G -->|yes| V{V1 parameters and issued ids<br/>V2 service rules}
     V --> O{O1 service answers?}
@@ -45,3 +52,5 @@ The model starts with `find_tools` and `finish`. A search ranks the catalog, tak
 The walk back treats reads and writes differently. Starting from a read, only other reads may supply ids, so such a search never loads a tool that changes something. Starting from a write, another write may supply an id (a refund needs its approval), but a lookup is taken first when one exists. `read_only` goes one step further and removes writes from the hits.
 
 Every call that reaches a service updates the health counts. Two failures in a row mark a tool as down, and its next error tells the model to search again. The walk back then takes another producer if one works (H1). If none does, the bundle is refused with the names of the tools that are down (H2). A write is never chosen to replace a lookup that is down. One answer from the tool clears the mark.
+
+The catalog can change between two calls. Before each call the host compares the catalog it knows with the current one. If no loaded tool is touched, nothing is said and nothing is rebuilt. Otherwise the bundles that hold a touched tool are built again (K1), with every id issued so far counted as held, and the result of the call carries a `catalog_changed` note with the new order. A bundle that cannot be built again is named with its reason and its hit is unloaded (K2). A call that was written for an old schema is held back (K3) until the model has been sent the new ones. The call itself still runs when its own tool did not change.

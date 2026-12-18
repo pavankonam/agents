@@ -6,12 +6,17 @@ from __future__ import annotations
 from collections import Counter
 
 from .catalog import PLAIN, Tool
+from .changes import Change, apply_change
 from .health import Outages
 
 
 class World:
-    def __init__(self, catalog: dict[str, Tool], outages: Outages | None = None):
-        self.catalog = catalog
+    def __init__(self, catalog: dict[str, Tool], outages: Outages | None = None,
+                 changes: tuple[Change, ...] = ()):
+        self.catalog = self.first = catalog    # `first` is what the verdict goes by
+        self.version = 1
+        self.pending = sorted(changes, key=lambda c: c.step)
+        self.service: dict[str, str] = {}      # new tool name: the name its service had at the start
         self.outages = outages or {}
         self.asked: Counter[str] = Counter()   # calls that reached each service
         self.issued: dict[str, set[str]] = {}
@@ -22,6 +27,7 @@ class World:
             "ch_872": {"customer": "cus_204", "order": "ord_55", "amount": 42.5, "date": "2026-12-09 10:03"},
             "ch_640": {"customer": "cus_204", "order": "ord_31", "amount": 18.0, "date": "2026-11-20 16:40"},
         }
+        self.tickets = {"tic_18": "charged twice for order ord_55", "tic_07": "parcel is late"}
         self.approvals: dict[str, dict] = {}
         self.refunds: dict[str, dict] = {}
         self.invoices = {
@@ -33,10 +39,24 @@ class World:
         self.issued.setdefault(type_, set()).add(value)
         return value
 
+    def advance(self, step: int) -> None:
+        """Put every change due by this step into force. Whoever holds the old catalog keeps it."""
+        while self.pending and self.pending[0].step <= step:
+            c = self.pending.pop(0)
+            self.catalog = apply_change(self.catalog, c)
+            self.version += 1
+            if c.kind == "rename":
+                self.service[c.value] = self.service.pop(c.tool, c.tool)
+
     def call(self, name: str, args: dict, step: int) -> dict:
-        tool = self.catalog[name]
-        out = self._check(tool, args) or self._outage(name) or getattr(self, f"_{name}", self._other)(args)
-        self.effects.append({"step": step, "tool": name, "args": args, "write": tool.write,
+        tool = self.catalog.get(name)
+        service = self.service.get(name, name)
+        if tool is None:      # only a host with an old catalog gets here
+            out = {"error": f"no such tool {name}", "rule": "V1"}
+        else:
+            out = self._check(tool, args) or self._outage(service) or getattr(self, f"_{service}", self._other)(args)
+        self.effects.append({"step": step, "tool": name, "service": service, "args": args,
+                             "write": bool(tool and tool.write),
                              "ok": "error" not in out, "rule": out.get("rule", "-"), "result": out})
         return out
 
@@ -83,6 +103,11 @@ class World:
         rows = [{"charge_id": self.issue("charge_id", c), "amount": d["amount"], "date": d["date"]}
                 for c, d in self.charges.items() if d["order"] == a["order_id"]]
         return {"order_id": a["order_id"], "charges": rows}
+
+    def _tickets_search(self, a):
+        asked = set(a["query"].lower().split())
+        return {"tickets": [{"ticket_id": self.issue("ticket_id", t), "subject": s}
+                            for t, s in self.tickets.items() if asked & set(s.split())]}
 
     def _approvals_request(self, a):
         if a["amount"] != self.charges[a["charge_id"]]["amount"]:

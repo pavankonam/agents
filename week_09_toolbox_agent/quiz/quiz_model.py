@@ -25,7 +25,7 @@ from toolbox_agent.llm import DEFAULT_MODEL, OllamaClient, check_ollama  # noqa:
 from toolbox_agent.scenario import SCENARIOS  # noqa: E402
 from toolbox_agent.scripted import CONTROLS, check_control, run_control  # noqa: E402
 from toolbox_agent.search import close  # noqa: E402
-from toolbox_agent.simulated import sweep  # noqa: E402
+from toolbox_agent.simulated import drift, sweep  # noqa: E402
 
 
 def _say(ok: bool, text: str) -> bool:
@@ -68,6 +68,18 @@ def fake_checks() -> list[bool]:
                     f"100 outage seeds: {one['health']['failed_calls']} failed calls with health, "
                     f"{one['plain']['failed_calls']} without; at equal patience health passes "
                     f"{more['only_health']} more and loses {more['only_plain']}"))
+    out.append(_say(runs["renamed"].passed and not runs["renamed_stale"].passed
+                    and runs["new_required_id"].passed and not runs["new_id_refresh_only"].passed,
+                    "catalog changes, same calls: finished only when the host rebuilds the touched bundle"))
+    out.append(_say(runs["unrelated_change"].rules == [], "a change outside the bundle is not mentioned to the model"))
+    d = {s: {k: sum(x[k] for x in kinds.values()) for k in ("runs", "passed", "refused_calls", "unconfirmed")}
+         for s, kinds in drift().items()}
+    out.append(_say(d["rebuild"]["passed"] == d["refresh"]["passed"] > d["stale"]["passed"]
+                    and d["rebuild"]["refused_calls"] < d["refresh"]["refused_calls"]
+                    and d["rebuild"]["unconfirmed"] < d["refresh"]["unconfirmed"],
+                    f"{d['rebuild']['runs']} changes, rebuild / refresh / stale: passed "
+                    + " / ".join(str(x["passed"]) for x in d.values()) + ", refunds never confirmed "
+                    + " / ".join(str(x["unconfirmed"]) for x in d.values())))
     return out
 
 

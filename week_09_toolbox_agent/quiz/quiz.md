@@ -61,3 +61,23 @@ Answer: No. V2 comes from a working service, so it counts as an answer and reset
 Verified: `Health.record`; `test_down_after_two_in_a_row_and_one_answer_clears_it`. **PASS**
 
 Day 3 result: 4/4 PASS.
+
+## Day 4 (2026-12-18)
+
+**Q13. `billing_list_charges` is renamed and gets a new description in the same moment. Does the refund bundle survive?**
+Answer (from memory): Yes, but not as a rename. The descriptions differ, so the diff calls the old tool gone. The rebuild then looks for a producer of `charge_id` and finds the new tool by its type.
+Verified: `test_a_rename_with_new_words_is_not_guessed` and `test_producer_renamed_and_reworded_is_found_again_by_type` (`renamed` is empty, rule K1, the new tool is loaded). **PASS**
+
+**Q14. Does rebuilding bundles finish more runs than only refreshing the schemas?**
+Answer: Not with the simulated agent. Both pass 107 of 120, and an old catalog passes 60. Rebuilding saves 54 searches and 37 refused calls, and leaves 1 refund unconfirmed instead of 5.
+Verified: `drift` prints the rows per kind of change, `test_drift_numbers_in_the_readme` pins the sums (120 and 174 searches, 21 and 58 refused calls). **PASS**
+
+**Q15. The customer lookup already ran, and an earlier rebuild left it out of the bundle. Now it is renamed. What does the model hear?**
+Answer: That it is gone and what it is called now, with an empty list of bundles. Nothing is rebuilt, and the new name is not loaded, because the customer id is already held.
+Verified: `test_renamed_tool_that_already_ran_is_reported_without_a_rebuild`. **PASS**
+
+**Q16. `billing_get_refund` is withdrawn at the very step in which the agent sends the refund. Is the money sent?**
+Answer: No. The host looks at the catalog before the call, the bundle cannot be rebuilt (K2), the refund tool is unloaded and the call is refused with L1. With refresh only, the refund goes out and cannot be checked.
+Verified: `test_refund_is_not_sent_when_its_confirming_read_has_just_gone` (rules L1 and K2, no goal write; with refresh the goal write is there and not confirmed). **PASS**
+
+Day 4 result: 4/4 PASS.
