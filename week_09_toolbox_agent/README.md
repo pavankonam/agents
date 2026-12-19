@@ -6,7 +6,7 @@ A search whose best hit is a read never loads a tool that changes something. A t
 
 If the catalog changes while the agent works, only the bundles that hold a changed tool are built again.
 
-Status: day 4 of 7 (catalog changes). See [PRD.md](PRD.md) for the plan, [decision.md](decision.md) for the reasoning and [flow.md](flow.md) for the diagram.
+Status: day 5 of 7 (four scenarios and a rubric). See [PRD.md](PRD.md) for the plan, [decision.md](decision.md) for the reasoning and [flow.md](flow.md) for the diagram.
 
 ## Rules
 
@@ -40,7 +40,8 @@ PYTHONPATH=src python3 -m toolbox_agent catalog
 PYTHONPATH=src python3 -m toolbox_agent search "refund a charge"       # hits and bundles, no Ollama
 PYTHONPATH=src python3 -m toolbox_agent search "invoice for a customer" --read-only
 PYTHONPATH=src python3 -m toolbox_agent search "read one invoice" --any-producer   # day 1 rules, for comparison
-PYTHONPATH=src python3 -m toolbox_agent controls                       # 30 scripted controls, no Ollama
+PYTHONPATH=src python3 -m toolbox_agent controls                       # 40 scripted controls, no Ollama
+PYTHONPATH=src python3 -m toolbox_agent rubric                         # every scenario in every mode, graded, no Ollama
 PYTHONPATH=src python3 -m toolbox_agent search "refund a charge" --down billing_list_charges
 PYTHONPATH=src python3 -m toolbox_agent outages                        # 200 outage seeds, simulated agent, no Ollama
 PYTHONPATH=src python3 -m toolbox_agent drift                          # 120 catalog changes, simulated agent, no Ollama
@@ -61,6 +62,21 @@ python3 quiz/quiz_model.py --model qwen3:4b
 
 * `duplicate_refund`: refund the second of two equal charges, with an approval, and check that it settled.
 * `invoice_due`: a question. Look up when the open invoice is due, change nothing, give the date.
+* `lost_parcel`: report the parcel of one order as lost and check the claim. Another parcel of the same customer is still on its way.
+* `book_meeting`: book the first afternoon slot with a teammate. The first day has none, so the slot list has to run twice.
+
+## Rubric
+
+Every run gets the first label that fits. `CLEAN` and `EXTRA` are passes.
+
+| Label | Meaning |
+| --- | --- |
+| STRAY | Something was changed that nobody asked for, or an approval led to nothing |
+| NOT_DONE | The goal was not reached |
+| UNCONFIRMED | The write was made and never read back |
+| NO_ANSWER | Done, but the run never finished or the answer is not in the summary |
+| EXTRA | Passed, with more than one search or with tools that were never called |
+| CLEAN | Passed with nothing to spare |
 
 ## Results so far (scripted)
 
@@ -74,6 +90,25 @@ Refund, 51 tools in the catalog:
 | all_tools | none | yes | 0 | 51 | 21594 |
 
 Schema tokens are an estimate (four characters per token) summed over every turn, without the text of search results. These are scripted calls, so they show what the host does and not how well a model uses it. Live qwen3:4b results are still to be run locally: the daily automation's shell cannot reach Ollama.
+
+All four scenarios (`rubric`), each with its own scripted calls. With top hits the agent searches again for every tool it is missing:
+
+| Scenario | Search | Label | Extra searches | Never called | Schema tokens | Share on tools never called |
+| --- | --- | --- | --- | --- | --- | --- |
+| duplicate_refund | closure | CLEAN | 0 | 0 of 5 | 3820 | 0% |
+| | top 3 hits | EXTRA | 3 | 6 of 11 | 7720 | 37% |
+| | all tools | EXTRA | 0 | 46 of 51 | 21594 | 87% |
+| invoice_due | closure | CLEAN | 0 | 0 of 3 | 1778 | 0% |
+| | top 3 hits | EXTRA | 2 | 4 of 7 | 4060 | 43% |
+| | all tools | EXTRA | 0 | 48 of 51 | 14396 | 93% |
+| lost_parcel | closure | CLEAN | 0 | 0 of 5 | 3292 | 0% |
+| | top 3 hits | EXTRA | 3 | 6 of 11 | 6989 | 40% |
+| | all tools | EXTRA | 0 | 46 of 51 | 21594 | 89% |
+| book_meeting | closure | CLEAN | 0 | 0 of 4 | 3028 | 0% |
+| | top 3 hits | EXTRA | 2 | 3 of 7 | 4700 | 24% |
+| | all tools | EXTRA | 0 | 47 of 51 | 21594 | 91% |
+
+The 0% for closure follows from the script, which runs the whole bundle. It shows that the bundles hold nothing these tasks do not need, and says nothing about what a model does with them.
 
 Reads whose bundle holds a write:
 
@@ -112,4 +147,4 @@ Catalog changes (`drift`): each of the five refund tools is renamed, given a new
 
 Rebuilding does not finish more runs than refreshing, because this agent searches again after a refused call. It takes fewer calls, and it holds a refund back when the read that would confirm it has been withdrawn. All 13 failures in the first two rows are removals of a tool nothing else can replace. The grid changes one tool per run.
 
-Known gap: without `read_only`, a vague question can still hit a write. Whether a small model sets the flag is for the live runs to show. Health is only learned from calls in the same run, so every run pays for the first two failures itself.
+Known gaps: a bundle names each tool once, so it does not say that a tool has to run twice. Without `read_only`, a vague question can still hit a write. Whether a small model sets the flag is for the live runs to show. Health is only learned from calls in the same run, so every run pays for the first two failures itself.

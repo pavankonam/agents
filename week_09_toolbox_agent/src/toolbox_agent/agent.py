@@ -10,6 +10,7 @@ from .catalog import CATALOG, Tool
 from .changes import Change
 from .health import Outages
 from .llm import LLMClient
+from .rubric import grade
 from .scenario import Scenario
 from .toolbox import Toolbox
 from .world import World
@@ -43,6 +44,8 @@ class RunResult:
     effects: list[dict]
     log: list[dict]
     summary: str | None = None
+    unused: list[str] = field(default_factory=list)   # schema sent, never called
+    unused_cost: int = 0
     transcript: list[dict] = field(default_factory=list)
 
 
@@ -83,9 +86,10 @@ def run_scenario(client: LLMClient, scenario: Scenario, *, mode: str = "closure"
             if box.finished is not None or step >= max_steps:
                 break
     v = scenario.verdict(world, box.finished)
+    idle = box.unused()
     return RunResult(scenario.name, mode, v["passed"], v, step, turns,
                      sum(e["event"] == "SEARCH" for e in box.log), len(box.loaded), box.schema_cost,
-                     rules, world.effects, box.log, box.finished, messages)
+                     rules, world.effects, box.log, box.finished, sorted(idle), sum(idle.values()), messages)
 
 
 def report_lines(r: RunResult) -> list[str]:
@@ -100,9 +104,12 @@ def report_lines(r: RunResult) -> list[str]:
                  f"rules {','.join(r.rules) or '-'}")
     lines.append(f"  goal done {v['goal_done']}, confirmed {v['confirmed']}, stray writes "
                  f"{len(v['stray_writes'])}, answered {v['answered']}, finished {v['finished']}")
+    g = grade(r)
+    lines.append(f"  rubric {g['label']}: extra searches {g['extra_searches']}, tools never called {g['unused']} "
+                 f"({g['unused_share']:.0%} of schema tokens)")
     lines.append(f"  verdict: {'PASS' if r.passed else 'FAIL'}")
     return lines
 
 
 def report_json(r: RunResult) -> dict:
-    return {k: v for k, v in r.__dict__.items() if k != "transcript"}
+    return {**{k: v for k, v in r.__dict__.items() if k != "transcript"}, "rubric": grade(r)}

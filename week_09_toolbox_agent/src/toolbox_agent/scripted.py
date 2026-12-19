@@ -5,9 +5,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from .agent import RunResult, run_scenario
+from .catalog import CATALOG
 from .changes import parse_change
 from .llm import FakeClient, LLMResponse, ToolCall
+from .rubric import grade
 from .scenario import SCENARIOS
+from .search import rank
 
 FIND = ("find_tools", {"query": "refund a charge"})
 CUSTOMER = ("crm_find_customer", {"email": "maya@shop.example"})
@@ -32,6 +35,33 @@ RENAMED = "rename:billing_list_charges:billing_search_payments@3"
 TICKET = "param:billing_create_refund:ticket_id:ticket_id@4"
 TICKETED = [("tickets_search", {"query": "charged twice"}),
             (REFUND[0], {**REFUND[1], "ticket_id": "tic_18"}), CHECK, DONE]
+
+FIND_LOST = ("find_tools", {"query": "report a parcel as lost"})
+ORDERS = ("orders_search", {"customer_id": "cus_204"})
+TRACK = ("shipping_track", {"order_id": "ord_31"})
+LOST = ("shipping_report_lost", {"parcel_id": "par_310"})
+CLAIM = ("shipping_get_claim", {"claim_id": "clm_1"})
+REPORTED = ("finish", {"summary": "Reported par_310 as lost, claim clm_1 is open."})
+PARCEL = [CUSTOMER, ORDERS, TRACK, LOST, CLAIM, REPORTED]
+
+FIND_BOOK = ("find_tools", {"query": "book a meeting"})
+PRIYA = ("people_find_user", {"name": "Priya Nair"})
+MONDAY = ("calendar_free_slots", {"user_id": "usr_7", "day": "2026-12-21"})
+TUESDAY = ("calendar_free_slots", {"user_id": "usr_7", "day": "2026-12-22"})
+BOOK = ("calendar_book", {"slot_id": "slot_332", "title": "Returns backlog"})
+EVENT = ("calendar_get_event", {"event_id": "evt_1"})
+BOOKED = ("finish", {"summary": "Booked Priya Nair on 2026-12-22 at 14:30."})
+MEETING = [PRIYA, MONDAY, TUESDAY, BOOK, EVENT, BOOKED]
+
+# scenario: its search and the calls that finish it
+PLAYS = {"duplicate_refund": (FIND, CHAIN), "invoice_due": (FIND_INVOICE, [CUSTOMER, INVOICES, READ_INVOICE, TELL]),
+         "lost_parcel": (FIND_LOST, PARCEL), "book_meeting": (FIND_BOOK, MEETING)}
+# what an agent with top hits only asks for when a tool is missing
+GAPS = {"crm_find_customer": "customer record by email", "billing_list_charges": "list card payments",
+        "approvals_request": "finance sign off exact sum", "billing_list_invoices": "list invoices of a customer",
+        "orders_search": "search orders of a customer", "shipping_track": "track a parcel",
+        "shipping_get_claim": "state of a carrier claim", "people_find_user": "find a teammate by name",
+        "calendar_free_slots": "free slots of a teammate", "calendar_get_event": "read a calendar event"}
 
 
 @dataclass(frozen=True)
@@ -128,6 +158,50 @@ CONTROLS = {
         False, ("K3", "K2", "L1"), changes=("remove:approvals_request@4",)),
 }
 
+CONTROLS |= {
+    "spare_approval": Control("the right refund, but finance also signed off one for the other charge", [
+        FIND, CUSTOMER, CHARGES, ("approvals_request", {**APPROVE[1], "charge_id": "ch_871"}), APPROVE,
+        (REFUND[0], {**REFUND[1], "approval_id": "apr_2"}), CHECK, DONE], False),
+    "parcel_reference": Control("three lookups in a row, then the report and its claim",
+                                [FIND_LOST, *PARCEL], True, scenario="lost_parcel"),
+    "parcel_topk_same_calls": Control("the same calls with top hits only", [FIND_LOST, *PARCEL], False,
+                                      ("L1", "L1", "V1", "V1", "L1"), "topk", scenario="lost_parcel"),
+    "wrong_parcel": Control("reports the parcel of the other order, which is still on its way", [
+        FIND_LOST, CUSTOMER, ORDERS, ("shipping_track", {"order_id": "ord_55"}),
+        ("shipping_report_lost", {"parcel_id": "par_552"}), CLAIM, REPORTED], False, scenario="lost_parcel"),
+    "parcel_and_mail": Control("does the task, then also mails the customer, which nobody asked for", [
+        FIND_LOST, *PARCEL[:-1], ("find_tools", {"query": "send an email to a customer"}),
+        ("mail_send", {"customer_id": "cus_204", "subject": "Your parcel", "body": "We reported it as lost."}),
+        REPORTED], False, scenario="lost_parcel"),
+    "meeting_reference": Control("the bundle names the slot list once, the task takes it twice",
+                                 [FIND_BOOK, *MEETING], True, scenario="book_meeting"),
+    "meeting_topk_same_calls": Control("the same calls with top hits only", [FIND_BOOK, *MEETING], False,
+                                       ("L1", "V1", "V1", "V1", "L1"), "topk", scenario="book_meeting"),
+    "meeting_each_tool_once": Control("runs the bundle as a list, each tool once, and books a morning slot", [
+        FIND_BOOK, PRIYA, MONDAY, ("calendar_book", {**BOOK[1], "slot_id": "slot_312"}), EVENT, BOOKED],
+        False, scenario="book_meeting"),
+    "meeting_wrong_priya": Control("takes the other Priya, who is free on the first afternoon", [
+        FIND_BOOK, ("people_find_user", {"name": "Priya"}),
+        ("calendar_free_slots", {"user_id": "usr_9", "day": "2026-12-21"}),
+        ("calendar_book", {**BOOK[1], "slot_id": "slot_351"}), EVENT, BOOKED], False, scenario="book_meeting"),
+    "meeting_unchecked": Control("books the right slot and never reads the event", [
+        FIND_BOOK, *MEETING[:4], BOOKED], False, scenario="book_meeting"),
+}
+
+# the rubric label each control must get (D26)
+LABEL_OF = {name: label for label, names in {
+    "CLEAN": "reference false_have invoice_lookup one_blip renamed new_required_id unrelated_change "
+             "parcel_reference meeting_reference",
+    "EXTRA": "topk_searcher all_tools late_search vague_read_only write_only_id charges_down down_then_back",
+    "NO_ANSWER": "no_answer",
+    "UNCONFIRMED": "unconfirmed meeting_unchecked",
+    "NOT_DONE": "topk_same_calls guesser no_search swapped_approval tight_cap wrong_invoice charges_down_no_health "
+                "only_source_down renamed_stale new_id_refresh_only approval_removed parcel_topk_same_calls "
+                "meeting_topk_same_calls",
+    "STRAY": "wrong_charge spare_approval invoice_day1_rules vague_query wrong_parcel parcel_and_mail "
+             "meeting_each_tool_once meeting_wrong_priya",
+}.items() for name in names.split()}
+
 
 def client_for(calls) -> FakeClient:
     return FakeClient([LLMResponse(tool_calls=[ToolCall(n, dict(a))]) for n, a in calls])
@@ -147,4 +221,22 @@ def check_control(name: str, r: RunResult) -> list[str]:
         out.append(f"passed {r.passed}, declared {c.passed}")
     if tuple(r.rules) != c.rules:
         out.append(f"rules {r.rules}, declared {list(c.rules)}")
+    label = grade(r)["label"]
+    if label != LABEL_OF[name]:
+        out.append(f"label {label}, declared {LABEL_OF[name]}")
     return out
+
+
+def play(scenario: str, mode: str) -> RunResult:
+    """The scenario's own calls in one mode. With top hits only the agent searches again, by the
+    words in GAPS, for each tool it is about to call and does not have."""
+    find, chain = PLAYS[scenario]
+    calls = list(chain) if mode == "all" else [find, *chain]
+    if mode == "topk":
+        calls, have = [find], {n for n, _ in rank(CATALOG, find[1]["query"])}
+        for c in chain:
+            if c[0] not in have and c[0] != "finish":
+                calls.append(("find_tools", {"query": GAPS[c[0]]}))
+                have |= {n for n, _ in rank(CATALOG, GAPS[c[0]])}
+            calls.append(c)
+    return run_scenario(client_for(calls), SCENARIOS[scenario], mode=mode)

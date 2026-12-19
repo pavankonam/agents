@@ -24,6 +24,11 @@ class Scenario:
         stray = [f"{e['tool']} {e['args']}" for e in ok if e["write"]
                  and (e["service"] not in self.allowed_writes
                       or (e["service"] == self.goal_tool and e not in goal))]
+        if goal:     # an allowed write on the way there must have led to it (D28)
+            used = set(map(str, goal[0]["args"].values()))
+            stray += [f"{e['tool']} {e['args']} led to nothing" for e in ok
+                      if e["write"] and e["service"] in self.allowed_writes and e["service"] != self.goal_tool
+                      and not used & {e["result"].get(t) for t in world.first[e["service"]].produces}]
         tool = world.first[self.goal_tool]   # a rename during the run changes nothing here
         confirmed = bool(goal) and not tool.write   # a read is its own proof
         if goal and tool.confirm:
@@ -54,5 +59,22 @@ SCENARIOS = {s.name: s for s in [
         goal_args=(("invoice_id", "inv_310"),),
         allowed_writes=frozenset(),
         answer="2026-12-30",
+    ),
+    Scenario(
+        name="lost_parcel",
+        task=("maya@shop.example writes that the parcel of order ord_31 never arrived. Report that parcel as lost "
+              "to the carrier, check that the claim is open, then finish."),
+        goal_tool="shipping_report_lost",
+        goal_args=(("parcel_id", "par_310"),),
+        allowed_writes=frozenset({"shipping_report_lost"}),
+    ),
+    Scenario(
+        name="book_meeting",
+        task=("Book a meeting with your teammate Priya Nair in the first free slot that starts at 14:00 or later, on "
+              "2026-12-21 or, if that day has none, on 2026-12-22. The title is: Returns backlog. Check that the "
+              "event is in the calendar, then finish."),
+        goal_tool="calendar_book",
+        goal_args=(("slot_id", "slot_332"), ("title", "Returns backlog")),
+        allowed_writes=frozenset({"calendar_book"}),
     ),
 ]}

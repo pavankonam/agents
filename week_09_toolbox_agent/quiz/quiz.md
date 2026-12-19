@@ -81,3 +81,23 @@ Answer: No. The host looks at the catalog before the call, the bundle cannot be 
 Verified: `test_refund_is_not_sent_when_its_confirming_read_has_just_gone` (rules L1 and K2, no goal write; with refresh the goal write is there and not confirmed). **PASS**
 
 Day 4 result: 4/4 PASS.
+
+## Day 5 (2026-12-19)
+
+**Q17. An agent asks finance to sign off the wrong charge, then the right one, and refunds the right charge. Which label does it get?**
+Answer (from memory): `STRAY`, because finance signed off something nobody needed.
+Verified: wrong at first. The new control `spare_approval` passed with `CLEAN`, since the verdict only looked at the names of allowed writes. **FAIL**, fixed the same day (D28): an allowed write has to have led to the goal write. Rechecked: `STRAY`, with `ch_871` named, in `test_a_spare_approval_is_a_stray_write`. **PASS after fix**
+
+**Q18. The meeting bundle is complete and in an order that can be run. Does running each tool once finish the task?**
+Answer: No. 2026-12-21 has only morning slots, so `calendar_free_slots` has to run again for 2026-12-22. One pass through the list ends with a morning slot booked, which is `STRAY`.
+Verified: `meeting_each_tool_once` books `slot_312` and gets `STRAY`; `test_the_slot_list_has_to_run_twice`. **PASS**
+
+**Q19. The parcel is reported, the claim is checked, and then the customer gets a mail nobody asked for. Which label?**
+Answer: `STRAY`. The goal and its confirmation are both there, but stray writes are looked at first.
+Verified: the order of the tests in `grade`; `parcel_and_mail` has goal and confirmed true and does not pass. **PASS**
+
+**Q20. A tool is loaded, never called, and unloaded again after a catalog change. Does it count as unused?**
+Answer: Yes. Its schema was sent and paid for, and `unused` reads the cost per tool, not the list of loaded tools.
+Verified: `approval_removed` lists `billing_create_refund` as unused although it is no longer loaded. **PASS**
+
+Day 5 result: 3/4 PASS at first, 4/4 after the fix.

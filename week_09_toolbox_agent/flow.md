@@ -44,7 +44,9 @@ flowchart TD
     B --> A
     Z --> A
     W --> A
-    A -->|finish| J[Verdict from effects:<br/>one correct goal write confirmed after,<br/>or the right read and its answer in the summary,<br/>no stray writes]
+    A -->|finish| J[Verdict from effects:<br/>one correct goal write confirmed after,<br/>or the right read and its answer in the summary,<br/>no stray writes, none that led to nothing]
+    J --> RB[Rubric: first label that fits<br/>STRAY, NOT_DONE, UNCONFIRMED,<br/>NO_ANSWER, EXTRA, CLEAN]
+    U -.->|which tools were called| RB
 ```
 
 The model starts with `find_tools` and `finish`. A search ranks the catalog, takes the best hit and walks back from its id parameters to the tools that issue them, then, for a write, adds the read that proves the write landed. The bundle is loaded whole or refused whole. The schemas of loaded tools are sent from the next turn on. In `all` mode every tool is loaded from the start and there is no search. Every call that reaches the world is recorded with its rule, and the verdict reads that record.
@@ -54,3 +56,5 @@ The walk back treats reads and writes differently. Starting from a read, only ot
 Every call that reaches a service updates the health counts. Two failures in a row mark a tool as down, and its next error tells the model to search again. The walk back then takes another producer if one works (H1). If none does, the bundle is refused with the names of the tools that are down (H2). A write is never chosen to replace a lookup that is down. One answer from the tool clears the mark.
 
 The catalog can change between two calls. Before each call the host compares the catalog it knows with the current one. If no loaded tool is touched, nothing is said and nothing is rebuilt. Otherwise the bundles that hold a touched tool are built again (K1), with every id issued so far counted as held, and the result of the call carries a `catalog_changed` note with the new order. A bundle that cannot be built again is named with its reason and its hit is unloaded (K2). A call that was written for an old schema is held back (K3) until the model has been sent the new ones. The call itself still runs when its own tool did not change.
+
+After the verdict the rubric gives the run one label. Harm comes first: a write nobody asked for, or an approval that the goal write did not use, makes the run `STRAY` even when the goal is done. A run that passed is `CLEAN` if it took one search (none when every tool is loaded) and called every tool it loaded, and `EXTRA` otherwise. The host counts the schema tokens of each loaded tool on every turn, so the rubric can say what share went to tools that were never called.

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections import Counter
+
 from .catalog import Tool, schema_tokens
 from .changes import diff
 from .health import Health
@@ -51,6 +53,7 @@ class Toolbox:
         self.outdated: set[str] = set()        # tools the model still knows in their old shape (K3)
         self.log: list[dict] = []
         self.schema_cost = 0
+        self.cost_of: Counter[str] = Counter()  # schema tokens per tool, by the name its service had at the start
         self.finished: str | None = None
 
     def schemas(self) -> list[dict]:
@@ -62,7 +65,15 @@ class Toolbox:
         self.outdated.clear()      # from here on the model has seen the new schemas
         s = self.schemas()
         self.schema_cost += schema_tokens(s)
+        for n in self.loaded:
+            self.cost_of[self.world.service.get(n, n)] += schema_tokens([self.catalog[n].schema()])
         return s
+
+    def unused(self) -> dict[str, int]:
+        """Tools whose schema was sent but that were never called, with what that cost. One that was
+        unloaded later still counts (D27)."""
+        called = {e["service"] for e in self.world.effects}
+        return {n: c for n, c in self.cost_of.items() if n not in called}
 
     def call(self, name: str, args: dict, step: int) -> dict:
         if not isinstance(args, dict):

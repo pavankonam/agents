@@ -11,8 +11,9 @@ from .catalog import CATALOG, check_catalog
 from .changes import apply_change, parse_change
 from .health import seeded_outages
 from .llm import DEFAULT_MODEL, OllamaClient, check_ollama
+from .rubric import grade
 from .scenario import SCENARIOS
-from .scripted import CONTROLS, check_control, run_control
+from .scripted import CONTROLS, PLAYS, check_control, play, run_control
 from .search import close, rank
 from .simulated import drift, sweep
 from .toolbox import MODES, SYNCS
@@ -33,6 +34,7 @@ def main(argv=None) -> int:
     o.add_argument("--rate", type=float, default=0.15)
     o.add_argument("--last-tries", type=int, default=1, help="calls the agent still makes after an H2 refusal")
     sub.add_parser("drift", help="every catalog change to the refund chain, the same simulated agent, no Ollama")
+    sub.add_parser("rubric", help="grade the calls of every scenario in every mode, no Ollama")
     sub.add_parser("controls", help="run every scripted control, no Ollama")
     r = sub.add_parser("run", help="run a task with a local model, or one control")
     r.add_argument("--scenario", choices=sorted(SCENARIOS), default="duplicate_refund")
@@ -90,6 +92,15 @@ def main(argv=None) -> int:
                       f"refused calls {x['refused_calls']:>3}  steps {x['steps']:>3}  "
                       f"refunds never confirmed {x['unconfirmed']}  schema tokens {x['schema_tokens']}")
         return 0
+    if a.cmd == "rubric":
+        for name in PLAYS:
+            for mode in MODES:
+                res = play(name, mode)
+                g = grade(res)
+                print(f"{name:<17} {mode:<8} {g['label']:<11} goal {g['goal']}  confirmed {g['confirmed']}  "
+                      f"stray {g['stray']}  extra searches {g['extra_searches']}  never called {g['unused']:>2} of "
+                      f"{res.loaded:>2}  schema tokens {res.schema_cost:>5}, {g['unused_share']:.0%} on those")
+        return 0
     if a.cmd == "controls":
         bad = 0
         for name, c in CONTROLS.items():
@@ -97,7 +108,7 @@ def main(argv=None) -> int:
             diffs = check_control(name, res)
             bad += bool(diffs)
             print(f"{'ok ' if not diffs else 'BAD'} {name:<22} {res.mode:<8} {'PASS' if res.passed else 'FAIL'} "
-                  f"searches {res.searches} loaded {res.loaded:>2} schema tokens {res.schema_cost:>6} "
+                  f"{grade(res)['label']:<11} searches {res.searches} loaded {res.loaded:>2} schema tokens {res.schema_cost:>6} "
                   f"rules {','.join(res.rules) or '-'}  ({c.about})" + (f" {diffs}" if diffs else ""))
         return 1 if bad else 0
 

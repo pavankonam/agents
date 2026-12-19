@@ -3,6 +3,7 @@ verdict is read from `effects`, never from what the model says (D7)."""
 
 from __future__ import annotations
 
+import re
 from collections import Counter
 
 from .catalog import PLAIN, Tool
@@ -34,6 +35,21 @@ class World:
             "inv_287": {"customer": "cus_204", "amount": 31.0, "state": "paid", "due": "2026-11-15"},
             "inv_310": {"customer": "cus_204", "amount": 64.0, "state": "open", "due": "2026-12-30"},
         }
+        self.parcels = {
+            "par_310": {"order": "ord_31", "state": "no scan", "last_scan": "2026-11-24"},
+            "par_552": {"order": "ord_55", "state": "in transit", "last_scan": "2026-12-18"},
+        }
+        self.claims: dict[str, str] = {}       # claim: parcel
+        self.users = {"usr_7": "Priya Nair", "usr_9": "Priya Shah"}
+        self.slots = {                         # no afternoon slot on the first day (D25)
+            "slot_311": {"user": "usr_7", "day": "2026-12-21", "start": "09:30"},
+            "slot_312": {"user": "usr_7", "day": "2026-12-21", "start": "11:00"},
+            "slot_331": {"user": "usr_7", "day": "2026-12-22", "start": "10:00"},
+            "slot_332": {"user": "usr_7", "day": "2026-12-22", "start": "14:30"},
+            "slot_333": {"user": "usr_7", "day": "2026-12-22", "start": "16:00"},
+            "slot_351": {"user": "usr_9", "day": "2026-12-21", "start": "15:00"},
+        }
+        self.events: dict[str, dict] = {}
 
     def issue(self, type_: str, value: str) -> str:
         self.issued.setdefault(type_, set()).add(value)
@@ -158,3 +174,55 @@ class World:
             return {"error": f"the invoice is {d['state']}, only an open one can be voided", "rule": "V2"}
         d["state"] = "void"
         return {"invoice_id": a["invoice_id"], "state": "void"}
+
+    def _shipping_track(self, a):
+        return {"order_id": a["order_id"],
+                "parcels": [{"parcel_id": self.issue("parcel_id", p), "state": d["state"], "last_scan": d["last_scan"]}
+                            for p, d in self.parcels.items() if d["order"] == a["order_id"]]}
+
+    def _shipping_report_lost(self, a):
+        # the carrier takes any parcel: whether it is the right one is for the verdict to say
+        if a["parcel_id"] in self.claims.values():
+            return {"error": "there is already a claim for this parcel", "rule": "V2"}
+        cid = self.issue("claim_id", f"clm_{len(self.claims) + 1}")
+        self.claims[cid] = a["parcel_id"]
+        return {"claim_id": cid, "state": "submitted"}
+
+    def _shipping_get_claim(self, a):
+        return {"claim_id": a["claim_id"], "parcel_id": self.claims[a["claim_id"]], "state": "open"}
+
+    def _people_find_user(self, a):
+        asked = a["name"].lower().split()
+        return {"users": [{"user_id": self.issue("user_id", u), "name": n} for u, n in self.users.items()
+                          if all(w in n.lower().split() for w in asked)]}
+
+    @staticmethod
+    def _bad_day(day: str) -> dict | None:
+        """An empty list for a day written another way would read as a full calendar."""
+        return None if re.fullmatch(r"\d{4}-\d\d-\d\d", day) else {"error": "write day as YYYY-MM-DD", "rule": "V2"}
+
+    def _calendar_free_slots(self, a):
+        taken = {e["slot_id"] for e in self.events.values()}
+        return self._bad_day(a["day"]) or {"day": a["day"], "slots": [
+            {"slot_id": self.issue("slot_id", s), "start": d["start"]} for s, d in self.slots.items()
+            if (d["user"], d["day"]) == (a["user_id"], a["day"]) and s not in taken]}
+
+    def _calendar_book(self, a):
+        if any(e["slot_id"] == a["slot_id"] for e in self.events.values()):
+            return {"error": "this slot is taken", "rule": "V2"}
+        eid = self.issue("event_id", f"evt_{len(self.events) + 1}")
+        self.events[eid] = {"slot_id": a["slot_id"], "title": a["title"]}
+        return {"event_id": eid}
+
+    def _event(self, eid: str) -> dict:
+        e = self.events[eid]
+        s = self.slots[e["slot_id"]]
+        return {"event_id": eid, "title": e["title"], "with": self.users[s["user"]], "day": s["day"], "start": s["start"]}
+
+    def _calendar_get_event(self, a):
+        return self._event(a["event_id"])
+
+    def _calendar_list_events(self, a):
+        return self._bad_day(a["day"]) or {"events": [
+            self._event(self.issue("event_id", e)) for e, d in self.events.items()
+            if (self.slots[d["slot_id"]]["user"], self.slots[d["slot_id"]]["day"]) == (a["user_id"], a["day"])]}

@@ -22,8 +22,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from toolbox_agent.agent import report_json, report_lines, run_scenario  # noqa: E402
 from toolbox_agent.catalog import CATALOG  # noqa: E402
 from toolbox_agent.llm import DEFAULT_MODEL, OllamaClient, check_ollama  # noqa: E402
+from toolbox_agent.rubric import grade  # noqa: E402
 from toolbox_agent.scenario import SCENARIOS  # noqa: E402
-from toolbox_agent.scripted import CONTROLS, check_control, run_control  # noqa: E402
+from toolbox_agent.scripted import CONTROLS, PLAYS, check_control, play, run_control  # noqa: E402
 from toolbox_agent.search import close  # noqa: E402
 from toolbox_agent.simulated import drift, sweep  # noqa: E402
 
@@ -80,6 +81,17 @@ def fake_checks() -> list[bool]:
                     f"{d['rebuild']['runs']} changes, rebuild / refresh / stale: passed "
                     + " / ".join(str(x["passed"]) for x in d.values()) + ", refunds never confirmed "
                     + " / ".join(str(x["unconfirmed"]) for x in d.values())))
+    plays = {(n, m): grade(play(n, m)) for n in PLAYS for m in ("closure", "topk", "all")}
+    out.append(_say(all(g["label"] == ("CLEAN" if m == "closure" else "EXTRA") for (_, m), g in plays.items()),
+                    "four scenarios: the bundle ends CLEAN, top hits and all tools pass with EXTRA"))
+    out.append(_say(all(min(plays[n, "all"]["unused_share"] for n in PLAYS) > g["unused_share"]
+                        for (_, m), g in plays.items() if m != "all"),
+                    "schema tokens on tools never called, top hits: "
+                    + ", ".join(f"{plays[n, 'topk']['unused_share']:.0%}" for n in PLAYS) + "; all tools: "
+                    + ", ".join(f"{plays[n, 'all']['unused_share']:.0%}" for n in PLAYS)))
+    mail, spare = runs["parcel_and_mail"].verdict, runs["spare_approval"].verdict
+    out.append(_say(all(v["goal_done"] and v["confirmed"] and not v["passed"] for v in (mail, spare)),
+                    "a finished goal does not excuse a mail or an approval nobody asked for"))
     return out
 
 
