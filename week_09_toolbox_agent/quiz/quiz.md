@@ -101,3 +101,23 @@ Answer: Yes. Its schema was sent and paid for, and `unused` reads the cost per t
 Verified: `approval_removed` lists `billing_create_refund` as unused although it is no longer loaded. **PASS**
 
 Day 5 result: 3/4 PASS at first, 4/4 after the fix.
+
+## Day 6 (2026-12-20)
+
+**Q21. Does closure search finish more tasks than loading a single hit per search?**
+Answer: No, although the problem statement in the PRD suggests it. Both pass 185 of 200 in `eval`. The simulated agent searches for each missing tool by itself, so it only pays in searches (5.20 against 1.54) and in writes it has no room left to confirm (10 against 0).
+Verified: `test_numbers_in_the_readme`; the README states it first, and D31 says what it means for the tables of days 1 to 5. **PASS**
+
+**Q22. A seed is lost with closure search. Was it the wording, the size of the catalog or the cap?**
+Answer: The cap, in all 15 cases. A bad wording loads a wrong bundle first, and that bundle takes the room the right one needs.
+Verified: `test_every_loss_is_the_cap` runs each lost seed again with a cap of 999 and all of them pass. **PASS**
+
+**Q23. One search returns 160 tokens of text and the run goes on for six more turns. What does that text cost?**
+Answer: 960 tokens. The turn that made the search does not pay for it, each of the six later turns does.
+Verified: `run_scenario` adds `found` before each turn; `test_search_results_are_paid_on_every_later_turn`. **PASS**
+
+**Q24. Could a tool of another department supply an id the refund needs, and so hide a bad search?**
+Answer: No. Each department issues only its own id type, for example `travel_refund_id`, and the shop's tools take none of them.
+Verified: `test_other_departments_are_sound_and_cannot_do_part_of_the_job` checks all 200 generated tools. **PASS**
+
+Day 6 result: 4/4 PASS.

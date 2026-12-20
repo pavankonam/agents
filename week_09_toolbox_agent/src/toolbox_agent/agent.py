@@ -46,6 +46,7 @@ class RunResult:
     summary: str | None = None
     unused: list[str] = field(default_factory=list)   # schema sent, never called
     unused_cost: int = 0
+    search_cost: int = 0      # tokens of search results, paid again on every later turn like schemas (D30)
     transcript: list[dict] = field(default_factory=list)
 
 
@@ -59,10 +60,11 @@ def run_scenario(client: LLMClient, scenario: Scenario, *, mode: str = "closure"
                   use_health=use_health, sync=sync)
     messages = [{"role": "system", "content": SYSTEM.format(how=HOW[mode])},
                 {"role": "user", "content": scenario.task}]
-    step = turns = quiet = 0
+    step = turns = quiet = found = search_cost = 0
     rules: list[str] = []
     while step < max_steps and box.finished is None:
         turns += 1
+        search_cost += found
         resp = client.chat(messages, box.turn())
         messages.append({"role": "assistant", "content": resp.content,
                          "tool_calls": [{"function": {"name": c.name, "arguments": c.arguments}}
@@ -83,13 +85,15 @@ def run_scenario(client: LLMClient, scenario: Scenario, *, mode: str = "closure"
                                   out.get("bundle", {}).get("rerouted"),
                                   *out.get("catalog_changed", {}).get("rules", [])] if r]
             messages.append({"role": "tool", "tool_name": call.name, "content": json.dumps(out)})
+            if call.name == "find_tools":
+                found += len(messages[-1]["content"]) // 4
             if box.finished is not None or step >= max_steps:
                 break
     v = scenario.verdict(world, box.finished)
     idle = box.unused()
     return RunResult(scenario.name, mode, v["passed"], v, step, turns,
                      sum(e["event"] == "SEARCH" for e in box.log), len(box.loaded), box.schema_cost,
-                     rules, world.effects, box.log, box.finished, sorted(idle), sum(idle.values()), messages)
+                     rules, world.effects, box.log, box.finished, sorted(idle), sum(idle.values()), search_cost, messages)
 
 
 def report_lines(r: RunResult) -> list[str]:
@@ -100,7 +104,7 @@ def report_lines(r: RunResult) -> list[str]:
              for e in r.effects]
     lines += [f"  step {s:>2} {text}" for s, text in sorted(rows, key=lambda x: x[0])]
     v = r.verdict
-    lines.append(f"  searches {r.searches}, tools loaded {r.loaded}, schema tokens {r.schema_cost}, "
+    lines.append(f"  searches {r.searches}, tools loaded {r.loaded}, schema tokens {r.schema_cost}, search results {r.search_cost}, "
                  f"rules {','.join(r.rules) or '-'}")
     lines.append(f"  goal done {v['goal_done']}, confirmed {v['confirmed']}, stray writes "
                  f"{len(v['stray_writes'])}, answered {v['answered']}, finished {v['finished']}")

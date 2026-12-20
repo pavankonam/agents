@@ -9,6 +9,7 @@ import sys
 from .agent import report_json, report_lines, run_scenario
 from .catalog import CATALOG, check_catalog
 from .changes import apply_change, parse_change
+from .evals import evaluate, summary_lines
 from .health import seeded_outages
 from .llm import DEFAULT_MODEL, OllamaClient, check_ollama
 from .rubric import grade
@@ -35,6 +36,11 @@ def main(argv=None) -> int:
     o.add_argument("--last-tries", type=int, default=1, help="calls the agent still makes after an H2 refusal")
     sub.add_parser("drift", help="every catalog change to the refund chain, the same simulated agent, no Ollama")
     sub.add_parser("rubric", help="grade the calls of every scenario in every mode, no Ollama")
+    e = sub.add_parser("eval", help="seeded variants of wording, catalog size and cap on every stack")
+    e.add_argument("--seeds", type=int, default=200)
+    e.add_argument("--live", action="store_true", help="a local model instead of the simulated agent")
+    e.add_argument("--model", default=DEFAULT_MODEL)
+    e.add_argument("--record", metavar="PATH", help="append one JSON line per run")
     sub.add_parser("controls", help="run every scripted control, no Ollama")
     r = sub.add_parser("run", help="run a task with a local model, or one control")
     r.add_argument("--scenario", choices=sorted(SCENARIOS), default="duplicate_refund")
@@ -100,6 +106,22 @@ def main(argv=None) -> int:
                 print(f"{name:<17} {mode:<8} {g['label']:<11} goal {g['goal']}  confirmed {g['confirmed']}  "
                       f"stray {g['stray']}  extra searches {g['extra_searches']}  never called {g['unused']:>2} of "
                       f"{res.loaded:>2}  schema tokens {res.schema_cost:>5}, {g['unused_share']:.0%} on those")
+        return 0
+    if a.cmd == "eval":
+        if a.seeds < 1:
+            print("--seeds must be at least 1", file=sys.stderr)
+            return 2
+        if a.live:
+            ok, msg = check_ollama(a.model)
+            if not ok:
+                print(msg, file=sys.stderr)
+                return 4
+        rows = evaluate(a.seeds, (lambda: OllamaClient(model=a.model)) if a.live else None,
+                        a.model if a.live else "simulated")
+        if a.record:
+            with open(a.record, "a", encoding="utf-8") as fh:
+                fh.writelines(json.dumps(r, sort_keys=True) + "\n" for r in rows)
+        print("\n".join(summary_lines(rows)))
         return 0
     if a.cmd == "controls":
         bad = 0

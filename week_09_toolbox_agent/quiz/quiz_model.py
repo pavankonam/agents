@@ -21,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from toolbox_agent.agent import report_json, report_lines, run_scenario  # noqa: E402
 from toolbox_agent.catalog import CATALOG  # noqa: E402
+from toolbox_agent.evals import evaluate, summary  # noqa: E402
 from toolbox_agent.llm import DEFAULT_MODEL, OllamaClient, check_ollama  # noqa: E402
 from toolbox_agent.rubric import grade  # noqa: E402
 from toolbox_agent.scenario import SCENARIOS  # noqa: E402
@@ -92,6 +93,14 @@ def fake_checks() -> list[bool]:
     mail, spare = runs["parcel_and_mail"].verdict, runs["spare_approval"].verdict
     out.append(_say(all(v["goal_done"] and v["confirmed"] and not v["passed"] for v in (mail, spare)),
                     "a finished goal does not excuse a mail or an approval nobody asked for"))
+    e = summary(evaluate(200))
+    out.append(_say(all(x["other"] == 0 for x in e.values()) and e["closure"]["passed"] > e["top 3"]["passed"],
+                    "200 seeded variants, passed: " + ", ".join(f"{s} {x['passed']}" for s, x in e.items())
+                    + "; every loss is the cap on loaded tools"))
+    one = e["top 1"]
+    out.append(_say(one["closure_cost"]["searches"] < one["cost"]["searches"] and e["closure"]["unconfirmed"] == 0 < one["unconfirmed"],
+                    f"against one hit per search, closure takes {one['closure_cost']['searches']} searches instead of "
+                    f"{one['cost']['searches']} and leaves {e['closure']['unconfirmed']} writes unconfirmed instead of {one['unconfirmed']}"))
     return out
 
 

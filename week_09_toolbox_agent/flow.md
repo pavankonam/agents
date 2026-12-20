@@ -58,3 +58,20 @@ Every call that reaches a service updates the health counts. Two failures in a r
 The catalog can change between two calls. Before each call the host compares the catalog it knows with the current one. If no loaded tool is touched, nothing is said and nothing is rebuilt. Otherwise the bundles that hold a touched tool are built again (K1), with every id issued so far counted as held, and the result of the call carries a `catalog_changed` note with the new order. A bundle that cannot be built again is named with its reason and its hit is unloaded (K2). A call that was written for an old schema is held back (K3) until the model has been sent the new ones. The call itself still runs when its own tool did not change.
 
 After the verdict the rubric gives the run one label. Harm comes first: a write nobody asked for, or an approval that the goal write did not use, makes the run `STRAY` even when the goal is done. A run that passed is `CLEAN` if it took one search (none when every tool is loaded) and called every tool it loaded, and `EXTRA` otherwise. The host counts the schema tokens of each loaded tool on every turn, so the rubric can say what share went to tools that were never called.
+
+## Eval over variants
+
+```mermaid
+flowchart LR
+    SD[seed] --> V[variant: scenario, order of wordings,<br/>catalog size 51, 101 or 201, cap 6, 8 or 12]
+    V --> K[closure] & T3[top 3] & T1[top 1] & AL[all tools]
+    K & T3 & T1 & AL --> SK{next tool loaded?}
+    SK -->|yes| CA[call it]
+    SK -->|no| SE[search: first for the goal,<br/>then next wording or next tool]
+    SE --> SK
+    CA --> SK
+    CA -->|task done, or no words left| RW[one row per run:<br/>label, searches, schema and search tokens,<br/>lost to the cap or otherwise]
+    RW --> SU[summary per stack,<br/>costs only on seeds both stacks pass]
+```
+
+The simulated agent knows which tools its task takes and recognises them by name. It starts with a search for the goal. With closure search it keeps asking for the goal until that is loaded, or refused because the bundle would pass the cap; after such a refusal it goes on tool by tool. With top hits it asks for whichever tool it needs next. When a search names the wanted tool under `also_found`, the next search uses that name. It never runs a wrong bundle, so no run ends as `STRAY`.

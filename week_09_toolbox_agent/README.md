@@ -6,7 +6,7 @@ A search whose best hit is a read never loads a tool that changes something. A t
 
 If the catalog changes while the agent works, only the bundles that hold a changed tool are built again.
 
-Status: day 5 of 7 (four scenarios and a rubric). See [PRD.md](PRD.md) for the plan, [decision.md](decision.md) for the reasoning and [flow.md](flow.md) for the diagram.
+Status: day 6 of 7 (eval over seeded variants). See [PRD.md](PRD.md) for the plan, [decision.md](decision.md) for the reasoning and [flow.md](flow.md) for the diagram.
 
 ## Rules
 
@@ -45,6 +45,8 @@ PYTHONPATH=src python3 -m toolbox_agent rubric                         # every s
 PYTHONPATH=src python3 -m toolbox_agent search "refund a charge" --down billing_list_charges
 PYTHONPATH=src python3 -m toolbox_agent outages                        # 200 outage seeds, simulated agent, no Ollama
 PYTHONPATH=src python3 -m toolbox_agent drift                          # 120 catalog changes, simulated agent, no Ollama
+PYTHONPATH=src python3 -m toolbox_agent eval                           # 200 seeded variants on four stacks, no Ollama
+PYTHONPATH=src python3 -m toolbox_agent eval --live --seeds 5 --record runs.jsonl   # a local model, one JSON line per run
 PYTHONPATH=src python3 -m toolbox_agent run --control topk_same_calls  # one control with its log
 PYTHONPATH=src python3 -m toolbox_agent run                            # live run, closure search
 PYTHONPATH=src python3 -m toolbox_agent run --mode topk                # live run, top hits only
@@ -78,7 +80,35 @@ Every run gets the first label that fits. `CLEAN` and `EXTRA` are passes.
 | EXTRA | Passed, with more than one search or with tools that were never called |
 | CLEAN | Passed with nothing to spare |
 
-## Results so far (scripted)
+## Results so far (scripted and simulated)
+
+### Seeded variants (day 6)
+
+`eval` runs 200 seeds. Each seed fixes the scenario, the order in which search wordings are tried, the catalog size (51, 101 or 201 tools, the extra ones from other departments) and the cap on loaded tools (6, 8 or 12). The same simulated agent runs all four stacks. It knows which tools its task takes, so this measures the search and not a model's judgement.
+
+| Stack | Passed | Lost to the cap | Writes never confirmed | Goal tool from the first search |
+| --- | --- | --- | --- | --- |
+| closure | 185 | 15 | 0 | 101 |
+| top 3 hits | 101 | 99 | 23 | 150 |
+| top 1 hit | 185 | 15 | 10 | 101 |
+| all tools (no cap) | 200 | 0 | 0 | no search |
+
+Cost per run, on the seeds that closure and the other stack both pass:
+
+| Pair | Seeds | Searches | Schema tokens | Search result tokens | Sum |
+| --- | --- | --- | --- | --- | --- |
+| closure / top 3 | 101 | 1.54 / 3.10 | 3005 / 4709 | 1015 / 290 | 4020 / 4999 |
+| closure / top 1 | 178 | 1.54 / 5.20 | 3368 / 4508 | 1160 / 275 | 4528 / 4783 |
+| closure / all tools | 185 | 1.54 / 0 | 3376 / 44218 | 1163 / 0 | 4539 / 44218 |
+
+What this says:
+
+* **Top 3 was a weak baseline.** Loading one hit per search passes as often as closure. What closure adds for an agent that already knows what it needs is 3.7 fewer searches per run and no write left unconfirmed. The tokens are about the same (5 percent less), because the bundle explains itself in text that stays in the prompt.
+* **Every loss is the cap.** Each lost seed passes when it is run again without a cap. A wrong hit brings a whole wrong bundle, and the host never unloads it, so the right bundle no longer fits.
+* **The cap matters, the size of the catalog hardly does.** Closure passes 59 of 71 with a cap of 6, 70 of 72 with 8, 56 of 57 with 12; by size it is 60 of 61, 59 of 69 and 66 of 70.
+* Closure finds the goal tool in the first search half of the time, top 3 in three of four. Closure pays for a wrong first hit with a second search.
+
+### Single runs
 
 Refund, 51 tools in the catalog:
 
@@ -89,7 +119,7 @@ Refund, 51 tools in the catalog:
 | topk_searcher (searches for each gap) | top 3 hits | yes | 4 | 11 | 7720 |
 | all_tools | none | yes | 0 | 51 | 21594 |
 
-Schema tokens are an estimate (four characters per token) summed over every turn, without the text of search results. These are scripted calls, so they show what the host does and not how well a model uses it. Live qwen3:4b results are still to be run locally: the daily automation's shell cannot reach Ollama.
+Schema tokens are an estimate (four characters per token) summed over every turn, without the text of search results (`eval` counts those too). These are scripted calls, so they show what the host does and not how well a model uses it. Live qwen3:4b results are still to be run locally: the daily automation's shell cannot reach Ollama.
 
 All four scenarios (`rubric`), each with its own scripted calls. With top hits the agent searches again for every tool it is missing:
 
@@ -147,4 +177,4 @@ Catalog changes (`drift`): each of the five refund tools is renamed, given a new
 
 Rebuilding does not finish more runs than refreshing, because this agent searches again after a refused call. It takes fewer calls, and it holds a refund back when the read that would confirm it has been withdrawn. All 13 failures in the first two rows are removals of a tool nothing else can replace. The grid changes one tool per run.
 
-Known gaps: a bundle names each tool once, so it does not say that a tool has to run twice. Without `read_only`, a vague question can still hit a write. Whether a small model sets the flag is for the live runs to show. Health is only learned from calls in the same run, so every run pays for the first two failures itself.
+Known gaps: the host never unloads a bundle that turned out to be the wrong one, which is what all 15 losses of closure in `eval` come from. A bundle names each tool once, so it does not say that a tool has to run twice. Without `read_only`, a vague question can still hit a write. Whether a small model sets the flag is for the live runs to show. Health is only learned from calls in the same run, so every run pays for the first two failures itself.
