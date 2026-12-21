@@ -75,3 +75,21 @@ flowchart LR
 ```
 
 The simulated agent knows which tools its task takes and recognises them by name. It starts with a search for the goal. With closure search it keeps asking for the goal until that is loaded, or refused because the bundle would pass the cap; after such a refusal it goes on tool by tool. With top hits it asks for whichever tool it needs next. When a search names the wanted tool under `also_found`, the next search uses that name. It never runs a wrong bundle, so no run ends as `STRAY`.
+
+## Report from recorded rows
+
+```mermaid
+flowchart LR
+    EV[eval --record] --> F[(results/*.jsonl<br/>one row per seed and stack)]
+    F --> LD{load: every field there,<br/>known stack and label,<br/>lost fits passed?}
+    LD -->|no| ER[refuse, name file and line]
+    LD -->|yes| KP[keep the last line per agent, seed, stack]
+    KP --> SM[summary and breakdowns per agent<br/>simulated first, models by name]
+    KP -->|--check| CK{variant of the seed<br/>is the one recorded?}
+    CK -->|simulated row| RR[run it again, compare every field]
+    CK -->|model row| NO[not rerun, needs Ollama]
+    SM --> OUT[text, Markdown or JSON<br/>results/RESULTS.md with --out]
+    RR --> OUT
+```
+
+`report` never runs an agent unless `--check` is given, and then only the simulated one. A row of a model is still checked against its seed, because a variant that changed under it would put two different tasks in one table. The tests rebuild `results/RESULTS.md` and compare it with the file, so the numbers in it cannot drift from the code.

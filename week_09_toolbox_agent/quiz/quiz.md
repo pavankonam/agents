@@ -121,3 +121,27 @@ Answer: No. Each department issues only its own id type, for example `travel_ref
 Verified: `test_other_departments_are_sound_and_cannot_do_part_of_the_job` checks all 200 generated tools. **PASS**
 
 Day 6 result: 4/4 PASS.
+
+## Day 7 (2026-12-21)
+
+**Q25. Does `report` run the agent?**
+Answer (from memory): Not without `--check`. With it, only rows of the simulated agent are run again; rows of a model are compared with their seed only.
+Verified: `load`, `report_markdown` and `report_json` never call `run_variant`; `check` skips the rerun when `agent` is not `simulated`, and `test_check_reruns_the_simulated_agent_and_checks_every_variant` reruns 8 of 10 rows. **PASS**
+
+**Q26. Closure and top 1 both pass 185 of 200. Do they pass the same seeds?**
+Answer: No. 14 seeds pass on one stack only, 7 each way. Closure loses refunds, whose five tool bundle no longer fits after a wrong one, and wins parcels and meetings.
+Verified: `test_closure_and_top_1_tie_on_different_seeds`: refunds 6 top 1 only and 1 closure only, parcels 4 and 1 the other way, meetings 2 closure only. **PASS**
+
+**Q27. A model's row says cap 7 for seed 0. What does `--check` do?**
+Answer: It reports that cap 7 was recorded and names the cap the seed gives now, does not rerun the row, and the command exits 1.
+Verified: the message in `test_check_reruns_the_simulated_agent_and_checks_every_variant`; `cli.main` returns 1 when `check` finds a difference (`test_cli` in `test_report.py`). **PASS**
+
+**Q28. The same seed and stack are recorded in two files. Which row counts?**
+Answer: The one read last, and the count of replaced lines goes up by one.
+Verified: `test_the_same_seed_twice_keeps_the_last_line`: 9 lines, 8 rows, 1 replaced, and the later row is the one kept. **PASS**
+
+Day 7 result: 4/4 PASS.
+
+## Week summary
+
+28 questions over seven days, 26 PASS at first and 2 FAIL, both fixed the same day (Q7 led to D14, Q17 to D28). All 28 PASS at close.

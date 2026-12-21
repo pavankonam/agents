@@ -77,3 +77,27 @@ Append only. Each entry has the decision, the reason and what else was considere
 **D31. Top 1 joins the baselines, and it takes away most of the claim.** Top 3 lost 99 of 200 runs, all because its spare hits filled the cap. That looked too good for closure, so I tried other numbers of hits: 1, 2, 3 and 5 pass 185, 131, 101 and 85. Loading one hit per search passes as often as closure. For an agent that knows which tool it needs next, the bundle saves searches (1.54 against 5.20) and brings the confirming read along (0 against 10 unconfirmed writes), but it does not finish more tasks. Days 1 to 5 compared with top 3 only, so their tables flatter closure, and the README now says so at the top of the results. Whether a 4B model knows which tool it needs next is the part only live runs can answer.
 
 **D32. Every loss is the cap, checked by running the lost seeds without one.** The label in a row is read from the log (a C3 refusal, or top hits with no room left) and could be wrong, so a test runs every lost seed again with a cap of 999: all pass. The cause is the host: it loads a whole bundle for a wrong hit and never unloads it. Considered: fixing that today by unloading bundles none of whose tools were called. That changes a rule, and measuring and changing in one step would leave no number for the state before. Costs are compared only on seeds that both stacks pass, since a run that gives up early is cheap. In a live run the label can be wrong the other way: a model may meet a C3 refusal and still fail for its own reasons.
+
+## Day 7 (2026-12-21)
+
+**D33. `report` rebuilds the results from recorded rows, and the results file is checked by the tests.** `eval --record` already wrote one row per seed and stack. `report` reads any number of those files and prints the same numbers `eval` does, as text, Markdown or JSON, without running anything. `results/sim_eval.jsonl` holds the 800 rows of the simulated agent and `results/RESULTS.md` is built from it with `--out`. A test compares the file with a fresh rebuild, so a number that drifts from the code fails the suite instead of being quoted. Rows are keyed by agent, seed and stack: a seed recorded twice keeps the last line and the count of replaced lines is printed. Considered: a shell script that writes the file as in week 08. `--out` does the same and runs on any shell.
+
+**D34. `--check` compares every row's variant with its seed and reruns the simulated rows.** A row of a model cannot be rerun without Ollama, but its scenario, size and cap must still be what its seed gives under the current code. If they are not, the code that makes variants changed and the row describes a different task, which would mix two experiments in one table. Simulated rows are rerun and compared field by field. A bad row (missing field, unknown stack or label, `lost` that does not fit `passed`) is refused with file and line, since a half valid file quietly produces wrong totals.
+
+**D35. The tie between closure and top 1 is on different seeds.** The per scenario table that `report` prints showed what the summary hid: of the 185 passes each, 14 seeds pass on one stack only, 7 each way. Closure loses 6 refunds that top 1 finishes and wins 1. The refund bundle has five tools, so after one wrong bundle there is no room for it under a cap of 6 or 8. Top 1 pays a single slot per wrong hit. On the parcel and the meeting closure wins 6 and loses 1, because their bundles are smaller and top 1 runs out of room with its many searches. So which stack is better depends on how large the right bundle is against the cap, which is the unloading gap of D32 seen from another side. I left the stacks as they are: this is the last day, and a rule change measured on the same day would have no before.
+
+## Retro (week 09)
+
+What worked:
+
+* Dependencies derived from parameter types (D3) carried the whole week. Health (day 3), catalog changes (day 4) and two new scenarios (day 5) fitted into the same walk back without a second dependency model.
+* Judging from the services' record (D7) and refusing ids that were never issued made every pass mean something, and caught a spare approval graded `CLEAN` (D28) before it reached the tables.
+* Seeded variants on day 6 corrected the story of days 1 to 5. Top 3 was a weak baseline; one hit per search passes as often as closure (D31). Writing that down mattered more than any feature.
+
+What did not:
+
+* The claim in the PRD, that closure finishes tasks top hits cannot, holds against top 3 only. Against top 1 closure saves searches (1.54 against 5.20) and leaves no write unconfirmed (0 against 10), but finishes the same number, on partly different seeds (D35).
+* Every loss of every capped stack is the cap, because the host never unloads a bundle that turned out wrong. That should have been a day 4 rule instead of a known gap.
+* No live model run. The automation's shell has no Ollama, so every number is from scripted or simulated agents that know which tools they need. For a 4B model, knowing which tool comes next is the open question, and it is exactly where a bundle could help most.
+
+Next time: measure against the strongest simple baseline on day 1, add unloading before adding more scenarios, and run `bash results/run_live.sh` with qwen3:4b to fill the model rows.

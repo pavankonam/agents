@@ -1,4 +1,4 @@
-"""Command line. Exit codes: 0 pass, 1 fail, 2 usage error, 4 Ollama not ready."""
+"""Command line. Exit codes: 0 pass, 1 fail (for report: the check found a difference), 2 usage error, 4 Ollama not ready."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from .changes import apply_change, parse_change
 from .evals import evaluate, summary_lines
 from .health import seeded_outages
 from .llm import DEFAULT_MODEL, OllamaClient, check_ollama
+from . import report as rep
 from .rubric import grade
 from .scenario import SCENARIOS
 from .scripted import CONTROLS, PLAYS, check_control, play, run_control
@@ -41,6 +42,12 @@ def main(argv=None) -> int:
     e.add_argument("--live", action="store_true", help="a local model instead of the simulated agent")
     e.add_argument("--model", default=DEFAULT_MODEL)
     e.add_argument("--record", metavar="PATH", help="append one JSON line per run")
+    p = sub.add_parser("report", help="rebuild the results from rows recorded by eval --record, no Ollama")
+    p.add_argument("paths", nargs="+", metavar="PATH")
+    p.add_argument("--format", choices=("text", "markdown", "json"), default="text")
+    p.add_argument("--check", action="store_true",
+                   help="compare every row's variant with its seed and rerun the rows of the simulated agent")
+    p.add_argument("--out", metavar="PATH", help="write the report here instead of printing it")
     sub.add_parser("controls", help="run every scripted control, no Ollama")
     r = sub.add_parser("run", help="run a task with a local model, or one control")
     r.add_argument("--scenario", choices=sorted(SCENARIOS), default="duplicate_refund")
@@ -122,6 +129,31 @@ def main(argv=None) -> int:
             with open(a.record, "a", encoding="utf-8") as fh:
                 fh.writelines(json.dumps(r, sort_keys=True) + "\n" for r in rows)
         print("\n".join(summary_lines(rows)))
+        return 0
+    if a.cmd == "report":
+        try:
+            loaded = rep.load(a.paths)
+        except rep.ReportError as e:
+            print(f"report: {e}", file=sys.stderr)
+            return 2
+        if not loaded.rows:
+            print("report: no rows in " + ", ".join(a.paths), file=sys.stderr)
+            return 2
+        checked = rep.check(loaded) if a.check else None
+        text = (json.dumps(rep.report_json(loaded), indent=2, sort_keys=True) + "\n" if a.format == "json"
+                else rep.report_markdown(loaded, checked) if a.format == "markdown"
+                else "\n".join(rep.report_lines(loaded)) + "\n")
+        if a.out:
+            with open(a.out, "w", encoding="utf-8") as fh:
+                fh.write(text)
+        else:
+            print(text, end="")
+        if checked:
+            n, diffs = checked
+            print(f"check: reran {n} simulated rows, {len(diffs)} differ from the record", file=sys.stderr)
+            for d in diffs[:20]:
+                print(f"  {d}", file=sys.stderr)
+            return 1 if diffs else 0
         return 0
     if a.cmd == "controls":
         bad = 0

@@ -21,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from toolbox_agent.agent import report_json, report_lines, run_scenario  # noqa: E402
 from toolbox_agent.catalog import CATALOG  # noqa: E402
+from toolbox_agent import report as rep  # noqa: E402
 from toolbox_agent.evals import evaluate, summary  # noqa: E402
 from toolbox_agent.llm import DEFAULT_MODEL, OllamaClient, check_ollama  # noqa: E402
 from toolbox_agent.rubric import grade  # noqa: E402
@@ -101,6 +102,14 @@ def fake_checks() -> list[bool]:
     out.append(_say(one["closure_cost"]["searches"] < one["cost"]["searches"] and e["closure"]["unconfirmed"] == 0 < one["unconfirmed"],
                     f"against one hit per search, closure takes {one['closure_cost']['searches']} searches instead of "
                     f"{one['cost']['searches']} and leaves {e['closure']['unconfirmed']} writes unconfirmed instead of {one['unconfirmed']}"))
+    results = Path(__file__).resolve().parents[1] / "results"
+    loaded = rep.load([str(results / "sim_eval.jsonl")])
+    checked = rep.check(loaded)
+    out.append(_say(checked == (800, []) and rep.report_json(loaded)["agents"]["simulated"] == e,
+                    f"report: {checked[0]} recorded simulated rows rerun, {len(checked[1])} differ, "
+                    "and the rebuilt summary is the one eval gives"))
+    out.append(_say((results / "RESULTS.md").read_text() == rep.report_markdown(loaded, checked),
+                    "results/RESULTS.md is exactly what report rebuilds from the record"))
     return out
 
 

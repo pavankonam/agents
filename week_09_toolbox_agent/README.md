@@ -6,7 +6,7 @@ A search whose best hit is a read never loads a tool that changes something. A t
 
 If the catalog changes while the agent works, only the bundles that hold a changed tool are built again.
 
-Status: day 6 of 7 (eval over seeded variants). See [PRD.md](PRD.md) for the plan, [decision.md](decision.md) for the reasoning and [flow.md](flow.md) for the diagram.
+Status: done (2026-12-15 to 2026-12-21). Final results are in [results/RESULTS.md](results/RESULTS.md), rebuilt from recorded rows by `report`. See [PRD.md](PRD.md) for the plan, [decision.md](decision.md) for the reasoning and [flow.md](flow.md) for the diagram.
 
 ## Rules
 
@@ -47,6 +47,9 @@ PYTHONPATH=src python3 -m toolbox_agent outages                        # 200 out
 PYTHONPATH=src python3 -m toolbox_agent drift                          # 120 catalog changes, simulated agent, no Ollama
 PYTHONPATH=src python3 -m toolbox_agent eval                           # 200 seeded variants on four stacks, no Ollama
 PYTHONPATH=src python3 -m toolbox_agent eval --live --seeds 5 --record runs.jsonl   # a local model, one JSON line per run
+PYTHONPATH=src python3 -m toolbox_agent report results/*_eval.jsonl --check   # rebuild the results from recorded rows, no Ollama
+PYTHONPATH=src python3 -m toolbox_agent report results/*_eval.jsonl --format markdown --check --out results/RESULTS.md
+bash results/run_live.sh qwen3:4b 20                                  # record model rows and rebuild RESULTS.md, needs Ollama
 PYTHONPATH=src python3 -m toolbox_agent run --control topk_same_calls  # one control with its log
 PYTHONPATH=src python3 -m toolbox_agent run                            # live run, closure search
 PYTHONPATH=src python3 -m toolbox_agent run --mode topk                # live run, top hits only
@@ -58,7 +61,7 @@ python3 quiz/quiz_model.py --fake
 python3 quiz/quiz_model.py --model qwen3:4b
 ```
 
-`TOOLBOX_MODEL` and `OLLAMA_HOST` change the default model and host. Exit codes: 0 pass, 1 fail, 2 usage error, 4 Ollama not ready.
+`TOOLBOX_MODEL` and `OLLAMA_HOST` change the default model and host. Exit codes: 0 pass, 1 fail (for `report --check`: a recorded row differs from the code), 2 usage error or a bad results file, 4 Ollama not ready.
 
 ## Scenarios
 
@@ -80,7 +83,26 @@ Every run gets the first label that fits. `CLEAN` and `EXTRA` are passes.
 | EXTRA | Passed, with more than one search or with tools that were never called |
 | CLEAN | Passed with nothing to spare |
 
-## Results so far (scripted and simulated)
+## Results (scripted and simulated)
+
+### Final results (day 7)
+
+`report` rebuilds every table below from `results/sim_eval.jsonl` (800 rows: 200 seeds on four stacks) without running anything, and `--check` reruns each simulated row: 0 differences. A test compares [results/RESULTS.md](results/RESULTS.md) with a fresh rebuild, so the file cannot drift from the code.
+
+The headline, in one line: **closure search saves searches and never leaves a write unconfirmed, but it does not finish more tasks than loading one hit per search.** Against top 3 it does (185 against 101).
+
+The per scenario table adds what the totals hide: closure and top 1 both pass 185, on partly different seeds (D35).
+
+| Scenario | Closure | Top 1 | Only closure passes | Only top 1 passes |
+| --- | --- | --- | --- | --- |
+| duplicate_refund | 43 of 52 | 48 of 52 | 1 | 6 |
+| lost_parcel | 46 of 49 | 43 of 49 | 4 | 1 |
+| book_meeting | 51 of 54 | 49 of 54 | 2 | 0 |
+| invoice_due | 45 of 45 | 45 of 45 | 0 | 0 |
+
+The refund bundle has five tools, so after one wrong bundle it no longer fits under a cap of 6 or 8. Top 1 pays one slot per wrong hit. With smaller bundles it is the other way round, because top 1 fills the cap with its many searches.
+
+No live model rows yet: the daily automation's shell cannot reach Ollama. `bash results/run_live.sh` records them and rebuilds RESULTS.md with a section per model.
 
 ### Seeded variants (day 6)
 
@@ -177,4 +199,4 @@ Catalog changes (`drift`): each of the five refund tools is renamed, given a new
 
 Rebuilding does not finish more runs than refreshing, because this agent searches again after a refused call. It takes fewer calls, and it holds a refund back when the read that would confirm it has been withdrawn. All 13 failures in the first two rows are removals of a tool nothing else can replace. The grid changes one tool per run.
 
-Known gaps: the host never unloads a bundle that turned out to be the wrong one, which is what all 15 losses of closure in `eval` come from. A bundle names each tool once, so it does not say that a tool has to run twice. Without `read_only`, a vague question can still hit a write. Whether a small model sets the flag is for the live runs to show. Health is only learned from calls in the same run, so every run pays for the first two failures itself.
+Known gaps (see the retro in [decision.md](decision.md)): the host never unloads a bundle that turned out to be the wrong one, which is what all 15 losses of closure in `eval` come from. A bundle names each tool once, so it does not say that a tool has to run twice. Without `read_only`, a vague question can still hit a write. Whether a small model sets the flag is for the live runs to show. Health is only learned from calls in the same run, so every run pays for the first two failures itself.
