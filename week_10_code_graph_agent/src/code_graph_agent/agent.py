@@ -1,0 +1,89 @@
+"""Agent loop and reports. The model asks the questions of the repository through
+tools; the verdict compares its final answer with the hand written one (D5)."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+
+from .index import Graph, build, load_repo
+from .llm import LLMClient
+from .scenario import Scenario
+from .tools import Workbench, tokens
+
+SYSTEM = """You answer questions about a Python repository. {how}
+Answer with fully qualified names such as shop.money.to_cents or shop.models.Order.total.
+When you know the answer, call finish with the list of names and one sentence."""
+HOW = {
+    "graph": "You have code graph tools (find_symbol, callers, callees, subclasses) built from the source, "
+             "and file tools (list_files, grep, read_file). Prefer the graph for who calls what.",
+    "files": "You have file tools: list_files, grep and read_file.",
+}
+
+
+@dataclass
+class RunResult:
+    scenario: str
+    mode: str
+    passed: bool
+    verdict: dict
+    calls: int
+    turns: int
+    result_tokens: int      # tokens of tool results, once
+    context_tokens: int     # schemas and earlier results, summed over every turn (D6)
+    rules: list[str]
+    log: list[dict]
+    graph_calls: int = 0
+    transcript: list[dict] = field(default_factory=list)
+
+
+def run_scenario(client: LLMClient, scenario: Scenario, *, mode: str = "graph", max_calls: int = 16,
+                 graph: Graph | None = None, files: dict[str, str] | None = None) -> RunResult:
+    files = files if files is not None else load_repo()
+    graph = graph if graph is not None else build(files)
+    bench = Workbench(graph, files, mode)
+    messages = [{"role": "system", "content": SYSTEM.format(how=HOW[mode])},
+                {"role": "user", "content": scenario.question}]
+    calls = turns = quiet = context = 0
+    while calls < max_calls and bench.finished is None:
+        turns += 1
+        context += bench.schema_tokens() + sum(tokens(m["content"]) for m in messages if m["role"] == "tool")
+        resp = client.chat(messages, bench.schemas())
+        messages.append({"role": "assistant", "content": resp.content,
+                         "tool_calls": [{"function": {"name": c.name, "arguments": c.arguments}}
+                                        for c in resp.tool_calls]})
+        if not resp.tool_calls:
+            quiet += 1
+            if quiet >= 2:
+                break
+            messages.append({"role": "user", "content": "Use a tool, or call finish with your answer."})
+            continue
+        quiet = 0
+        for c in resp.tool_calls:
+            calls += 1
+            out = bench.call(c.name, c.arguments)
+            messages.append({"role": "tool", "tool_name": c.name, "content": json.dumps(out)})
+            if bench.finished is not None or calls >= max_calls:
+                break
+    v = scenario.verdict(graph, bench.finished)
+    graph_calls = sum(e["tool"] in ("find_symbol", "callers", "callees", "subclasses") for e in bench.log)
+    return RunResult(scenario.name, mode, v["passed"], v, calls, turns, bench.result_tokens, context,
+                     [e["rule"] for e in bench.log if e["rule"]], bench.log, graph_calls, messages)
+
+
+def report_lines(r: RunResult) -> list[str]:
+    lines = [f"scenario {r.scenario}  mode {r.mode}"]
+    for i, e in enumerate(r.log, 1):
+        lines.append(f"  call {i:>2} {e['tool']} {json.dumps(e['args'])} -> {e['tokens']} tokens"
+                     + (f" [{e['rule']}]" if e["rule"] else ""))
+    v = r.verdict
+    lines.append(f"  calls {r.calls} (graph {r.graph_calls}), turns {r.turns}, result tokens {r.result_tokens}, "
+                 f"context tokens {r.context_tokens}, rules {','.join(r.rules) or '-'}")
+    lines.append(f"  missing {v['missing'] or '-'}, extra {v['extra'] or '-'}, "
+                 f"unknown {[u['name'] for u in v['unknown']] or '-'}")
+    lines.append(f"  verdict: {'PASS' if r.passed else 'FAIL'}")
+    return lines
+
+
+def report_json(r: RunResult) -> dict:
+    return {k: v for k, v in r.__dict__.items() if k != "transcript"}

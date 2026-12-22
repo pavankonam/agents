@@ -1,0 +1,51 @@
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+from code_graph_agent.cli import main
+from code_graph_agent.index import FIXTURE
+from code_graph_agent.llm import check_ollama
+
+
+def test_index(capsys):
+    assert main(["index"]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("10 files") and "unresolved store.put in shop.orders.create_order" in out
+
+
+def test_query(capsys):
+    assert main(["query", "callers", "connect", "--depth", "3"]) == 0
+    assert len(json.loads(capsys.readouterr().out)["callers"]) == 6
+    assert main(["query", "list_files"]) == 0
+
+
+def test_controls(capsys):
+    assert main(["controls"]) == 0
+    assert "BAD" not in capsys.readouterr().out
+
+
+def test_run_control_exit_codes(capsys):
+    assert main(["run", "--control", "graph_order"]) == 0
+    assert main(["run", "--control", "files_grep_only", "--json"]) == 1
+    assert "\"passed\": false" in capsys.readouterr().out
+
+
+def test_run_without_ollama_is_4(monkeypatch, capsys):
+    import code_graph_agent.cli as cli
+    monkeypatch.setattr(cli, "check_ollama", lambda m: (False, "not ready"))
+    assert main(["run"]) == 4
+
+
+def test_check_ollama_with_fake_fetch():
+    ok, _ = check_ollama("qwen3:4b", fetch=lambda u, t: {"models": [{"name": "qwen3:4b"}]})
+    assert ok
+    ok, msg = check_ollama("qwen3:4b", fetch=lambda u, t: {"models": []})
+    assert not ok and "ollama pull" in msg
+
+
+def test_fixture_repository_passes_its_own_test():
+    """The fixture is real code: its test runs, so the questions are about a working program."""
+    code = "from tests.test_orders import test_create_then_cancel as t; t()"
+    res = subprocess.run([sys.executable, "-B", "-c", code], cwd=FIXTURE, capture_output=True, text=True)
+    assert res.returncode == 0, res.stderr

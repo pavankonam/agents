@@ -1,9 +1,9 @@
 {
-  "current_week": 9,
-  "project_dir": "week_09_toolbox_agent",
-  "project_name": "Toolbox Agent",
-  "week_start": "2026-12-15",
-  "day": 7,
-  "last_run": "2026-12-21",
-  "closed": true
+  "current_week": 10,
+  "project_dir": "week_10_code_graph_agent",
+  "project_name": "Code Graph Agent",
+  "week_start": "2026-12-22",
+  "day": 1,
+  "last_run": "2026-12-22",
+  "closed": false
 }
