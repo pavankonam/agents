@@ -19,7 +19,8 @@ GRAPH_TOOLS = {
     "find_symbol": ("Find where a function, method, class or module is defined. Accepts a full or partial "
                     "dotted name such as 'Order.total'.", {"name": "string"}),
     "callers": ("Functions that call this symbol (or create this class), with file and line. depth 2 or more "
-                "also follows their callers.", {"symbol": "string", "depth": "integer"}),
+                "also follows their callers. 'possible' and 'gaps' are calls the graph could not type: read "
+                "those sites before you count them.", {"symbol": "string", "depth": "integer"}),
     "callees": ("Functions and classes this symbol calls, with file and line. depth 2 or more follows them too.",
                 {"symbol": "string", "depth": "integer"}),
     "subclasses": ("Classes that inherit from this class, directly or through other classes.", {"symbol": "string"}),
@@ -89,10 +90,30 @@ def _walk(g: Graph, start: str, depth: int, forward: bool) -> list[dict]:
     return out
 
 
-def _same_name_sites(g: Graph, node: Node) -> int:
-    """Unresolved call sites that use this method's name: callers the graph may be missing (D4)."""
-    short = node.qname.rsplit(".", 1)[-1]
-    return sum(u.text.endswith("." + short) for u in g.unresolved) if node.kind == "method" else 0
+def blind_spots(g: Graph, qnames: list[str]) -> tuple[list[dict], list[dict]]:
+    """Sites that may call these symbols but are not edges (D10).
+
+    possible: an untyped receiver calls a method with the same name. gaps: a dynamic
+    call (getattr, a handler table) whose targets include the symbol or are unknown.
+    """
+    possible, gaps = [], []
+    for q in qnames:
+        node = g.nodes[q]
+        short = q.rsplit(".", 1)[-1]
+        if node.kind == "method":
+            same = sorted(x for x, n in g.nodes.items() if n.kind == "method" and x.rsplit(".", 1)[-1] == short)
+            names = (f"the only method named {short} is {same[0]}" if len(same) == 1
+                     else f"{len(same)} methods are named {short}: {', '.join(same)}")
+            for u in g.unresolved:
+                if u.kind == "untyped" and u.name == short:
+                    possible.append({"name": u.src, "for": q, "call": u.text, "at": f"{u.path}:{u.line}",
+                                     "reason": f"{u.reason}; {names}"})
+        if node.kind in ("function", "method"):
+            for u in g.unresolved:
+                if u.kind == "dynamic" and (u.targets is None or q in u.targets):
+                    gaps.append({"name": u.src, "for": q, "call": u.text, "at": f"{u.path}:{u.line}",
+                                 "reason": u.reason})
+    return possible, gaps
 
 
 class Workbench:
@@ -135,11 +156,18 @@ class Workbench:
         node, err = resolve_symbol(self.graph, symbol)
         if err:
             return err
-        out = {"symbol": node.qname, "callers": _walk(self.graph, node.qname, _depth(depth), forward=False)}
-        n = _same_name_sites(self.graph, node)
-        if n:
-            out["unresolved_same_name"] = n
-            out["note"] = f"{n} call sites call a method named like this on a value the index could not type"
+        d = _depth(depth)
+        walked = _walk(self.graph, node.qname, d, forward=False)
+        out = {"symbol": node.qname, "callers": walked}
+        # blind spots of the symbol and of each level whose callers were followed, never of the last level
+        possible, gaps = blind_spots(self.graph, [node.qname] + [c["name"] for c in walked if c["depth"] < d])
+        if possible:
+            out["possible"] = possible
+        if gaps:
+            out["gaps"] = gaps
+        if possible or gaps:
+            out["note"] = ("possible and gaps are not edges: the graph could not type the receiver or the call "
+                           "is chosen at run time. Read each site before you count it.")
         return out
 
     def _callees(self, symbol: str = "", depth=1) -> dict:
@@ -147,7 +175,9 @@ class Workbench:
         if err:
             return err
         out = {"symbol": node.qname, "callees": _walk(self.graph, node.qname, _depth(depth), forward=True)}
-        mine = [u.text for u in self.graph.unresolved if u.src == node.qname]
+        mine = [{"call": u.text, "kind": u.kind, "at": f"{u.path}:{u.line}", "reason": u.reason,
+                 **({"may_reach": list(u.targets)} if u.targets else {})}
+                for u in self.graph.unresolved if u.src == node.qname]
         if mine:
             out["unresolved"] = mine
         return out

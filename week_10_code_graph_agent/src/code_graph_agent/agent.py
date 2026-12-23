@@ -16,7 +16,9 @@ Answer with fully qualified names such as shop.money.to_cents or shop.models.Ord
 When you know the answer, call finish with the list of names and one sentence."""
 HOW = {
     "graph": "You have code graph tools (find_symbol, callers, callees, subclasses) built from the source, "
-             "and file tools (list_files, grep, read_file). Prefer the graph for who calls what.",
+             "and file tools (list_files, grep, read_file). Prefer the graph for who calls what. "
+             "callers may also list possible callers and gaps it could not type: read those sites and "
+             "include only the ones that really call the symbol.",
     "files": "You have file tools: list_files, grep and read_file.",
 }
 

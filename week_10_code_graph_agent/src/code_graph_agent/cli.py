@@ -35,7 +35,8 @@ def main(argv=None) -> int:
         g = build(files)
         print(f"{len(files)} files, {json.dumps(g.stats())}")
         for u in g.unresolved:
-            print(f"  unresolved {u.text} in {u.src} at {u.path}:{u.line}")
+            reach = f" may reach {', '.join(u.targets)}" if u.targets else ""
+            print(f"  {u.kind} {u.text} in {u.src} at {u.path}:{u.line}: {u.reason}{reach}")
         return 0
     if a.cmd == "query":
         files = load_repo()

@@ -21,3 +21,23 @@ Answer: `subclasses_order`: one grep for `^class ` shows every base, so both mod
 Verified: `controls` prints 1132 context tokens for `graph_order` and 560 for `files_order`; schemas are 554 and 259 tokens; `test_graph_is_cheaper_for_callers_and_dearer_for_one_grep`. **PASS**
 
 Day 1 result: 3/4 PASS on first answer, 4/4 after the fix.
+
+## Day 2 (2026-12-23)
+
+**Q5. Why is `store.put` in `create_order` an edge today when it was unresolved on day 1?**
+Answer (from memory): `connect` now has the return annotation `-> Store`. The first passes record `returns[shop.db.connect] = {Store}`, `_env` types `store = db.connect()` from it, and `_targets` looks up `put` on `Store`.
+Verified: `test_return_annotation_types_the_local`; `query callees create_order` lists `shop.db.Store.put` and no `unresolved`. **PASS**
+
+**Q6. Does `callers shop.db.Store.get` list `handle_create`?**
+Answer: Not as a caller. It appears under `possible`, because `request.get` is called on a parameter with no annotation and `Store.get` is the only method named `get`. It is wrong at run time (the request is a dict), which is why it is not an edge. There is also a gap: `Store.apply` calls `getattr(self, op)`.
+Verified: `test_method_callers_list_possible_callers_and_gaps`, and the quiz_model check "request.get is a possible caller of Store.get with a reason, never an edge". **PASS**
+
+**Q7. Does `callers to_cents` at depth 1 report the `FORMATS[kind]` gap?**
+Answer: No. The gap reaches `format_price`, which is a caller at the last level, so its own callers are not followed and its blind spots are not shown. At depth 2 the gap is listed for `format_price`.
+Verified: `test_blind_spots_only_for_levels_that_are_followed` and `test_plain_callers_have_no_blind_spots`. The first version did list it at depth 1; that bug was caught by the test before the quiz and is D11. **PASS**
+
+**Q8. On `callers_subtotal`, which mode is cheaper and by how much?**
+Answer: Files: 4 calls and 1515 context tokens against 3 calls and 2109 for the graph, because one grep for `subtotal\(` finds both call lines and graph mode sends 8 schemas each turn.
+Verified: `controls` prints `graph_subtotal` 3 calls 2109 and `files_subtotal` 4 calls 1515; `test_possible_caller_must_be_read_and_files_are_cheaper_here`. **PASS**
+
+Day 2 result: 4/4 PASS.

@@ -69,3 +69,11 @@ def test_reports():
     r = run_control("graph_connect")
     assert report_lines(r)[-1] == "  verdict: PASS"
     assert "transcript" not in report_json(r) and report_json(r)["graph_calls"] == 1
+
+
+def test_possible_caller_must_be_read_and_files_are_cheaper_here():
+    r = {n: run_control(n) for n in ("graph_subtotal", "files_subtotal", "graph_subtotal_edges_only")}
+    assert r["graph_subtotal"].passed and r["files_subtotal"].passed
+    assert r["graph_subtotal_edges_only"].verdict["missing"] == ["shop.pricing.apply_discount"]
+    # one grep finds both call lines, so the file tools are cheaper even with two reads (README day 2)
+    assert r["files_subtotal"].context_tokens < r["graph_subtotal"].context_tokens

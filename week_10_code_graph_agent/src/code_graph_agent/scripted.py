@@ -31,6 +31,7 @@ class Control:
 TO_CENTS = sorted(SCENARIOS["callers_to_cents"].expected)
 CONNECT = sorted(SCENARIOS["impact_connect"].expected)
 ORDER = sorted(SCENARIOS["subclasses_order"].expected)
+SUBTOTAL = sorted(SCENARIOS["callers_subtotal"].expected)
 
 CONTROLS = {
     "graph_to_cents": Control("callers_to_cents", "graph", (
@@ -76,6 +77,16 @@ CONTROLS = {
     "unknown_answer": Control("subclasses_order", "graph", (
         [("subclasses", {"symbol": "Order"})], _fin("shop.models.RushOrder", "shop.gifts.GiftCard")), False,
         note="a name that is not in the repository is A1 and fails the answer"),
+    "graph_subtotal": Control("callers_subtotal", "graph", (
+        [("callers", {"symbol": "Order.subtotal"})], [("read_file", {"path": "shop/pricing.py"})],
+        _fin(*SUBTOTAL)), True, note="the possible caller is read and confirmed before it is counted"),
+    "files_subtotal": Control("callers_subtotal", "files", (
+        [("grep", {"pattern": r"subtotal\("})], [("read_file", {"path": "shop/models.py"})],
+        [("read_file", {"path": "shop/pricing.py"})], _fin(*SUBTOTAL)), True,
+        note="grep finds both call lines, the reads name the enclosing functions"),
+    "graph_subtotal_edges_only": Control("callers_subtotal", "graph", (
+        [("callers", {"symbol": "Order.subtotal"})], _fin("shop.models.Order.total")), False,
+        note="trusts the edges and drops the possible caller behind the untyped `order`"),
     "no_answer": Control("callers_to_cents", "graph", (
         [("callers", {"symbol": "to_cents"})],), False, note="never calls finish"),
 }

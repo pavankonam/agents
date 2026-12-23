@@ -51,4 +51,8 @@ SCENARIOS = {s.name: s for s in [
              "Which classes inherit from shop.models.Order, directly or indirectly?",
              frozenset({"shop.models.RushOrder", "shop.gifts.GiftOrder"}),
              "GiftOrder names RushOrder as its base, so a search for '(Order)' misses it"),
+    Scenario("callers_subtotal",
+             "Which functions or methods in this repository call shop.models.Order.subtotal directly?",
+             frozenset({"shop.models.Order.total", "shop.pricing.apply_discount"}),
+             "apply_discount calls it on a parameter with no annotation, so the graph lists it only as possible"),
 ]}

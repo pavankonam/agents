@@ -11,7 +11,8 @@ from code_graph_agent.llm import check_ollama
 def test_index(capsys):
     assert main(["index"]) == 0
     out = capsys.readouterr().out
-    assert out.startswith("10 files") and "unresolved store.put in shop.orders.create_order" in out
+    assert out.startswith("10 files") and "untyped order.subtotal in shop.pricing.apply_discount" in out
+    assert "dynamic FORMATS[kind] in shop.money.render" in out and "may reach shop.money.format_price" in out
 
 
 def test_query(capsys):
@@ -46,6 +47,7 @@ def test_check_ollama_with_fake_fetch():
 
 def test_fixture_repository_passes_its_own_test():
     """The fixture is real code: its test runs, so the questions are about a working program."""
-    code = "from tests.test_orders import test_create_then_cancel as t; t()"
+    code = ("from tests.test_orders import test_create_then_cancel as a, test_dynamic_dispatch as b; "
+            "a(); b()")
     res = subprocess.run([sys.executable, "-B", "-c", code], cwd=FIXTURE, capture_output=True, text=True)
     assert res.returncode == 0, res.stderr

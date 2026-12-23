@@ -38,14 +38,33 @@ def test_depth_is_clamped_and_bad_depth_is_one(bench):
     assert len(deep) == 6 and max(c["depth"] for c in deep) == 2   # the test calls create_order itself
 
 
-def test_method_callers_warn_about_untyped_sites(bench):
-    out = bench.call("callers", {"symbol": "shop.db.Store.put"})
-    assert out["callers"] == [] and out["unresolved_same_name"] == 1
+def test_method_callers_list_possible_callers_and_gaps(bench):
+    out = bench.call("callers", {"symbol": "shop.db.Store.get"})
+    assert [c["name"] for c in out["callers"]] == ["shop.orders.cancel_order"]
+    # request is a dict at run time: the graph says possible, not caller, and gives the reason
+    assert [(p["name"], p["at"]) for p in out["possible"]] == [("shop.api.handle_create", "shop/api.py:7")]
+    assert "only method named get" in out["possible"][0]["reason"]
+    assert [g["name"] for g in out["gaps"]] == ["shop.db.Store.apply"] and "note" in out
+
+
+def test_table_gap_reaches_the_function(bench):
+    out = bench.call("callers", {"symbol": "format_price"})
+    assert [c["name"] for c in out["callers"]] == ["shop.reports.daily_report"]
+    assert out["gaps"][0]["name"] == "shop.money.render" and "FORMATS" in out["gaps"][0]["reason"]
+    assert "possible" not in out                           # a function is never a possible callee by name
+
+
+def test_plain_callers_have_no_blind_spots(bench):
+    out = bench.call("callers", {"symbol": "shop.money.to_cents"})
+    assert "possible" not in out and "gaps" not in out and "note" not in out
 
 
 def test_callees_show_unresolved(bench):
+    out = bench.call("callees", {"symbol": "shop.money.render"})
+    assert out["unresolved"][0]["kind"] == "dynamic" and out["unresolved"][0]["may_reach"] == [
+        "shop.money.format_price"]
     out = bench.call("callees", {"symbol": "shop.orders.create_order"})
-    assert "store.put" in out["unresolved"]
+    assert "shop.db.Store.put" in {c["name"] for c in out["callees"]} and "unresolved" not in out
 
 
 def test_subclasses_of_function_is_refused(bench):
@@ -81,3 +100,10 @@ def test_result_tokens_accumulate(bench):
     bench.call("list_files", {})
     bench.call("find_symbol", {"name": "connect"})
     assert bench.result_tokens == sum(e["tokens"] for e in bench.log) > 0
+
+
+def test_blind_spots_only_for_levels_that_are_followed(bench):
+    """At depth 1 the callers of to_cents are the last level, so a gap into format_price is not shown."""
+    assert "gaps" not in bench.call("callers", {"symbol": "to_cents"})
+    gaps = bench.call("callers", {"symbol": "to_cents", "depth": 2})["gaps"]
+    assert [(g["name"], g["for"]) for g in gaps] == [("shop.money.render", "shop.money.format_price")]

@@ -11,11 +11,14 @@ class Store:
     def put(self, key, value):
         self.rows[key] = value
 
+    def apply(self, op, *args):
+        return getattr(self, op)(*args)
+
 
 _STORE = None
 
 
-def connect():
+def connect() -> Store:
     global _STORE
     if _STORE is None:
         _STORE = Store()

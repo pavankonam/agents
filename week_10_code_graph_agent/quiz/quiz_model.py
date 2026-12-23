@@ -46,21 +46,34 @@ def fake_checks() -> list[bool]:
         "impact_connect": {c["name"] for c in bench.call("callers", {"symbol": "shop.db.connect", "depth": 5})["callers"]},
         "subclasses_order": set(bench.call("subclasses", {"symbol": "shop.models.Order"})["subclasses"]),
     }
+    sub = bench.call("callers", {"symbol": "shop.models.Order.subtotal"})
+    found["callers_subtotal"] = {c["name"] for c in sub["callers"]} | {p["name"] for p in sub.get("possible", [])}
     for name, got in found.items():
-        out.append(_say(got == SCENARIOS[name].expected, f"graph agrees with the hand written answer to {name}"))
+        out.append(_say(got == SCENARIOS[name].expected, f"graph agrees with the hand written answer to {name}"
+                        + (" (edges and possible callers)" if name == "callers_subtotal" else "")))
     out.append(_say(runs["files_grep_only"].verdict["missing"] == ["shop.pricing.apply_discount"],
                     "a grep for the name misses the call made through the `cents` alias"))
-    for q in ("to_cents", "connect", "order"):
+    for q in ("to_cents", "connect", "order", "subtotal"):
         gr, fi = runs[f"graph_{q}"], runs[f"files_{q}"]
         print(f"INFO {q}: graph {gr.calls} calls, {gr.context_tokens} context tokens; "
               f"files {fi.calls} calls, {fi.context_tokens} context tokens")
     out.append(_say(runs["graph_connect"].context_tokens * 3 < runs["files_connect"].context_tokens
                     and runs["files_order"].context_tokens < runs["graph_order"].context_tokens,
                     "graph is cheaper for three levels of callers, files are cheaper for one grep of class lines"))
+    out.append(_say(runs["graph_subtotal_edges_only"].verdict["missing"] == ["shop.pricing.apply_discount"],
+                    "trusting the edges alone misses the caller behind the untyped `order`"))
     put = bench.call("callers", {"symbol": "shop.db.Store.put"})
-    out.append(_say(put["callers"] == [] and put.get("unresolved_same_name") == 1,
-                    f"Store.put has no resolved caller, and the graph says {g.stats()['unresolved_calls']} "
-                    "call sites in the repo are untyped, one of them named put"))
+    out.append(_say([c["name"] for c in put["callers"]] == ["shop.orders.create_order"]
+                    and [x["name"] for x in put.get("gaps", [])] == ["shop.db.Store.apply"],
+                    "Store.put: create_order is an edge through `connect() -> Store`, Store.apply a getattr gap"))
+    get = bench.call("callers", {"symbol": "shop.db.Store.get"})
+    out.append(_say([x["name"] for x in get.get("possible", [])] == ["shop.api.handle_create"]
+                    and "shop.api.handle_create" not in {c["name"] for c in get["callers"]},
+                    "request.get is a possible caller of Store.get with a reason, never an edge"))
+    st = g.stats()
+    out.append(_say((st["untyped"], st["dynamic"], st["builtin_receiver_calls"]) == (2, 2, 3),
+                    f"blind spots counted: {st['untyped']} untyped, {st['dynamic']} dynamic, "
+                    f"{st['builtin_receiver_calls']} calls on built in values dropped"))
     return out
 
 
