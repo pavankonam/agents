@@ -26,12 +26,16 @@ class Control:
     passed: bool
     rules: tuple = ()
     note: str = ""
+    policy: str | None = None      # stale graph policy for scenarios with an edit (D14)
 
 
 TO_CENTS = sorted(SCENARIOS["callers_to_cents"].expected)
 CONNECT = sorted(SCENARIOS["impact_connect"].expected)
 ORDER = sorted(SCENARIOS["subclasses_order"].expected)
 SUBTOTAL = sorted(SCENARIOS["callers_subtotal"].expected)
+AFTER = sorted(SCENARIOS["callers_after_edit"].expected)
+_path, _old, _new = SCENARIOS["callers_after_edit"].edit
+EDIT = [("edit_file", {"path": _path, "old": _old, "new": _new})]
 
 CONTROLS = {
     "graph_to_cents": Control("callers_to_cents", "graph", (
@@ -87,6 +91,28 @@ CONTROLS = {
     "graph_subtotal_edges_only": Control("callers_subtotal", "graph", (
         [("callers", {"symbol": "Order.subtotal"})], _fin("shop.models.Order.total")), False,
         note="trusts the edges and drops the possible caller behind the untyped `order`"),
+    "graph_edit_reindex": Control("callers_after_edit", "graph", (
+        EDIT, [("callers", {"symbol": "shop.money.to_cents"})], _fin(*AFTER)), True,
+        note="the query sees pricing.py changed and rebuilds it and orders.py, which imports it", policy="reindex"),
+    "graph_edit_stale": Control("callers_after_edit", "graph", (
+        EDIT, [("callers", {"symbol": "shop.money.to_cents"})], _fin(*AFTER, "shop.pricing.apply_discount")),
+        False, note="the old graph still lists apply_discount and nothing says it is old", policy="stale"),
+    "graph_edit_refuse": Control("callers_after_edit", "graph", (
+        EDIT, [("callers", {"symbol": "shop.money.to_cents"})], [("grep", {"pattern": r"cents\("})],
+        [("read_file", {"path": "shop/money.py"})], [("read_file", {"path": "shop/models.py"})],
+        _fin(*AFTER)), True, ("S1",), note="S1 names pricing.py, the agent falls back to the files",
+        policy="refuse"),
+    "files_edit": Control("callers_after_edit", "files", (
+        EDIT, [("grep", {"pattern": r"cents\("})], [("read_file", {"path": "shop/money.py"})],
+        [("read_file", {"path": "shop/models.py"})], _fin(*AFTER)), True,
+        note="files are never stale, the grep runs on the edited text"),
+    "edit_invalid_then_fixed": Control("callers_after_edit", "graph", (
+        [("edit_file", {"path": _path, "old": _old, "new": "return round(order.subtotal() * (1 - rate) * 100"})],
+        EDIT, [("callers", {"symbol": "to_cents"})], _fin(*AFTER)), True, ("E3",),
+        note="an edit that leaves the file unparsable is refused and the file is unchanged"),
+    "edit_skipped": Control("callers_after_edit", "graph", (
+        [("callers", {"symbol": "to_cents"})], _fin(*AFTER)), False,
+        note="the right names without the edit: the verdict checks the file too"),
     "no_answer": Control("callers_to_cents", "graph", (
         [("callers", {"symbol": "to_cents"})],), False, note="never calls finish"),
 }
@@ -94,7 +120,7 @@ CONTROLS = {
 
 def run_control(name: str) -> RunResult:
     c = CONTROLS[name]
-    return run_scenario(_turns(*c.turns), SCENARIOS[c.scenario], mode=c.mode)
+    return run_scenario(_turns(*c.turns), SCENARIOS[c.scenario], mode=c.mode, policy=c.policy)
 
 
 def check_control(name: str, r: RunResult) -> list[str]:

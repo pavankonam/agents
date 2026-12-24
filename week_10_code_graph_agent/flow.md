@@ -8,6 +8,17 @@ flowchart TD
     TY -->|receiver is a built in value| B[dropped and counted, like len]
     TY -->|receiver has no stated type| U[untyped site with a reason]
     TY -->|getattr or a handler table| DY[dynamic site with what it may reach]
+    TY -->|names what a repo module does not define, D15| MI[missing site]
+    IX --> H[hash of each file, D13]
+    A -->|edit_file, E1 E2 E3, D16| ED[edited files in memory]
+    ED --> ST{graph query: do the files<br/>the answer rests on match the hashes?}
+    H --> ST
+    ST -->|yes| S
+    ST -->|no, policy stale| S
+    ST -->|no, policy refuse| S1[S1 with the stale files]
+    S1 --> A
+    ST -->|no, policy reindex, D14| RX[rebuild the edited files and their importers]
+    RX --> S
     Q[question] --> A[agent loop<br/>graph mode: graph and file tools<br/>files mode: file tools only]
     A -->|find_symbol, callers, callees, subclasses| S{symbol lookup<br/>exact name or unique dotted suffix}
     S -->|none, G1| G1[error with close names]
@@ -27,8 +38,10 @@ flowchart TD
     A -->|graph tool in files mode, T1| T1[error, tool not available]
     T1 --> A
     A -->|finish answer| V{verdict against the hand written set<br/>A1 unknown or ambiguous name}
-    V --> P[PASS only with nothing missing, extra or unknown]
+    V --> P[PASS only with nothing missing, extra or unknown<br/>and, for an edit question, the file as the edit makes it]
     A -.->|every turn| C[context tokens: schemas and every earlier result]
 ```
 
 The index is built once per run from the files. Names are resolved only through what the source states, so `cents(...)` in `pricing.py` is an edge to `shop.money.to_cents`, and since day 2 `store.put(...)` is an edge too, because `store = db.connect()` and `connect() -> Store`. What the source does not type is kept: `order.subtotal()` on an unannotated parameter is a possible caller of `Order.subtotal` with its reason, and `FORMATS[kind](...)` is a gap that may reach `format_price`. Neither is followed as an edge; the model is told to read the site. The model sees the same errors and notes a person would. The verdict never asks the graph: it compares the answer with names written by hand.
+
+Since day 3 the model can edit files. The graph keeps the hash of every file it was built from, and each graph query first checks the files its answer rests on: any file for `callers`, `subclasses` and errors, the returned names' files and their imports for `find_symbol` and `callees`. With the `stale` policy the old answer comes back silently (after the edit to `pricing.py` it still says `apply_discount` calls `to_cents`), `refuse` returns S1 and the model reads the files, `reindex` rebuilds `pricing.py` and `orders.py`, which imports it, and answers from the new text. Rebuilding only the edited file is shown to miss a rename and a removed annotation, which is why the importers are rebuilt too.

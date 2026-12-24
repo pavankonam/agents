@@ -8,13 +8,20 @@ a value whose type the source states: a constructor call, a return or parameter
 annotation, a literal (D9). Calls on built in values are dropped. Everything else
 is kept as an unresolved site with a reason (D4): `untyped` when the receiver has
 no stated type, `dynamic` for `getattr(...)()` and handler tables, with the
-targets it may reach when the source lists them (D10). Nothing is guessed.
+targets it may reach when the source lists them (D10), and since day 3 `missing`
+when the call names something a repository module does not define, as after a
+rename that missed a caller (D15). Nothing is guessed.
+
+Each file's hash is stamped on the graph, so a query can tell when the source has
+moved on from it (D13), and `reindex` rebuilds only the files that changed and the
+files that import them (D14).
 """
 
 from __future__ import annotations
 
 import ast
 import builtins
+import hashlib
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -51,7 +58,7 @@ class Unresolved:
     text: str      # the call expression as written, e.g. "order.subtotal"
     path: str
     line: int
-    kind: str = "untyped"        # untyped: receiver has no stated type; dynamic: getattr or a table
+    kind: str = "untyped"        # untyped: no stated type; dynamic: getattr or a table; missing: not defined
     name: str = ""               # the method name an untyped site calls, "" if none
     reason: str = ""
     targets: tuple | None = None  # dynamic only: what it may reach, None when the source does not say
@@ -68,6 +75,8 @@ class Graph:
     attrs: dict[str, dict] = field(default_factory=dict)                 # class -> attribute -> type
     tables: dict[str, tuple] = field(default_factory=dict)               # global dict or list of callables
     builtin_calls: int = 0       # method calls on built in values, dropped like len and sum
+    hashes: dict[str, str] = field(default_factory=dict)                 # path -> hash of the indexed text
+    deps: dict[str, frozenset] = field(default_factory=dict)             # path -> names its imports point at
 
     def out(self, qname: str, kinds=("calls", "instantiates")) -> list[Edge]:
         return [e for e in self.edges if e.src == qname and e.kind in kinds]
@@ -85,7 +94,12 @@ class Graph:
         return {"nodes": kinds, "edges": ek, "unresolved_calls": len(self.unresolved),
                 "untyped": sum(u.kind == "untyped" for u in self.unresolved),
                 "dynamic": sum(u.kind == "dynamic" for u in self.unresolved),
+                "missing": sum(u.kind == "missing" for u in self.unresolved),
                 "builtin_receiver_calls": self.builtin_calls}
+
+
+def file_hash(src: str) -> str:
+    return hashlib.sha256(src.encode()).hexdigest()[:12]
 
 
 def load_repo(root: Path = FIXTURE) -> dict[str, str]:
@@ -119,6 +133,27 @@ class _Module:
     def __init__(self, path: str, tree: ast.Module):
         self.path, self.tree, self.name = path, tree, module_name(path)
         self.imports: dict[str, str] = {}   # local name -> qualified target
+        self._bound: set[str] | None = None
+
+    def bound(self) -> set[str]:
+        """Every name the file binds anywhere: assignments, defs, parameters, imports, handlers."""
+        if self._bound is None:
+            b = set()
+            for n in ast.walk(self.tree):
+                if isinstance(n, ast.Name) and isinstance(n.ctx, (ast.Store, ast.Del)):
+                    b.add(n.id)
+                elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    b.add(n.name)
+                elif isinstance(n, ast.arg):
+                    b.add(n.arg)
+                elif isinstance(n, ast.alias):
+                    b.add(n.asname or n.name.split(".")[0])
+                elif isinstance(n, ast.ExceptHandler) and n.name:
+                    b.add(n.name)
+                elif isinstance(n, (ast.Global, ast.Nonlocal)):
+                    b.update(n.names)
+            self._bound = b
+        return self._bound
 
 
 def _union(*types):
@@ -135,6 +170,7 @@ def build(files: dict[str, str]) -> Graph:
         m = _Module(path, tree)
         mods.append(m)
         g.nodes[m.name] = Node(m.name, "module", path, 1)
+        g.hashes[path] = file_hash(src)
         for stmt in tree.body:
             _define(g, m, stmt, m.name, None, defs)
             if isinstance(stmt, ast.Import):
@@ -145,6 +181,8 @@ def build(files: dict[str, str]) -> Graph:
                 target = _relative(path, stmt.level, stmt.module) if stmt.level else stmt.module
                 for a in stmt.names:
                     m.imports[a.asname or a.name] = f"{target}.{a.name}"
+        g.deps[path] = frozenset(m.imports.values()) | frozenset(
+            a.name for s in tree.body if isinstance(s, ast.Import) for a in s.names)
     for m in mods:
         for cls, bases in list(g.bases.items()):
             if g.nodes[cls].path != m.path:
@@ -190,7 +228,8 @@ def _resolve(g: Graph, m: _Module, expr) -> str | None:
         local = f"{m.name}.{expr.id}"
         if local in g.nodes:
             return local
-        return m.imports.get(expr.id)
+        target = m.imports.get(expr.id)
+        return target if target in g.nodes else None     # an import of a name nobody defines is no node
     if isinstance(expr, ast.Attribute):
         base = _resolve(g, m, expr.value)
         if base is None:
@@ -468,7 +507,27 @@ def _targets(g: Graph, m: _Module, call: ast.Call, env: dict, cls: str | None):
             return "dynamic", reach, "", (f"called through the table {tq.rsplit('.', 1)[-1]}, which holds "
                                           f"{', '.join(reach)}")
         return "dynamic", None, "", f"called through `{ast.unparse(f.value)}`, whose contents the index does not know"
+    gone = _missing(g, m, f)
+    if gone:
+        return "missing", (), "", (f"`{ast.unparse(f)}` names {gone}, which the repository does not define"
+                                   if gone.rpartition(".")[0] != m.name else
+                                   f"`{ast.unparse(f)}` is not defined, imported or bound anywhere in {m.name}")
     return "untyped", (), "", f"`{ast.unparse(f)}` has no type the source states"
+
+
+def _missing(g: Graph, m: _Module, f) -> str | None:
+    """The name a call points at inside a repository module that defines no such thing (D15)."""
+    if isinstance(f, ast.Name) and f"{m.name}.{f.id}" not in g.nodes:
+        t = m.imports.get(f.id)
+        if t and t not in g.nodes and g.nodes.get(t.rpartition(".")[0], Node("", "", "", 0)).kind == "module":
+            return t
+        if t is None and f.id not in BUILTINS and f.id not in m.bound():
+            return f"{m.name}.{f.id}"         # a NameError at run time, as after a rename in the same file
+    if isinstance(f, ast.Attribute):
+        base = _resolve(g, m, f.value)
+        if base and g.nodes[base].kind == "module" and f"{base}.{f.attr}" not in g.nodes:
+            return f"{base}.{f.attr}"
+    return None
 
 
 def _edge(g: Graph, m: _Module, src: str, cls: str | None, call: ast.Call, env: dict) -> None:
@@ -483,3 +542,48 @@ def _edge(g: Graph, m: _Module, src: str, cls: str | None, call: ast.Call, env: 
         return
     g.unresolved.append(Unresolved(src, ast.unparse(call.func), m.path, call.lineno, kind, name, reason,
                                    targets if kind == "dynamic" else None))
+
+
+# stale graphs (day 3)
+
+def stale_files(g: Graph, files: dict[str, str]) -> list[str]:
+    """Files whose text is not the text the graph was built from, new files and removed files too (D13)."""
+    return sorted({p for p, src in files.items() if g.hashes.get(p) != file_hash(src)} | (set(g.hashes) - set(files)))
+
+
+def importers(g: Graph, paths) -> list[str]:
+    """Files whose imports point into a module defined by one of these paths."""
+    mods = {n.qname for n in g.nodes.values() if n.kind == "module" and n.path in set(paths)}
+    return sorted(p for p, deps in g.deps.items() if p not in set(paths)
+                  and any(d == mod or d.startswith(mod + ".") for d in deps for mod in mods))
+
+
+def dangling(g: Graph) -> list[Edge]:
+    """Edges that point at a symbol the graph no longer has."""
+    return [e for e in g.edges if e.dst not in g.nodes or e.src not in g.nodes]
+
+
+def reindex(g: Graph, files: dict[str, str], paths, follow_importers: bool = True) -> tuple[Graph, list[str]]:
+    """Rebuild only these files, and with follow_importers the files that import them (D14).
+
+    Nodes, edges and unresolved sites of every other file are kept from the old graph
+    as they were. The type tables come from the new text. Returns the graph and the
+    files that were rebuilt.
+    """
+    paths, fresh = set(paths), build(files)
+    if follow_importers:
+        # importers in the old graph (a removed import still counts) and in the new text
+        paths |= set(importers(g, paths)) | set(importers(fresh, paths))
+    keep = lambda path: path not in paths   # noqa: E731
+    out = Graph()
+    out.nodes = {q: n for q, n in g.nodes.items() if keep(n.path)}
+    out.nodes.update({q: n for q, n in fresh.nodes.items() if not keep(n.path)})
+    out.edges = [e for e in g.edges if keep(e.path)] + [e for e in fresh.edges if not keep(e.path)]
+    out.unresolved = [u for u in g.unresolved if keep(u.path)] + [u for u in fresh.unresolved if not keep(u.path)]
+    out.hashes = {p: h for p, h in g.hashes.items() if keep(p)}
+    out.hashes.update({p: h for p, h in fresh.hashes.items() if not keep(p)})
+    out.deps = {p: d for p, d in g.deps.items() if keep(p)}
+    out.deps.update({p: d for p, d in fresh.deps.items() if not keep(p)})
+    out.bases, out.returns, out.vars = fresh.bases, fresh.returns, fresh.vars
+    out.attrs, out.tables, out.builtin_calls = fresh.attrs, fresh.tables, fresh.builtin_calls
+    return out, sorted(p for p in paths if p in files)

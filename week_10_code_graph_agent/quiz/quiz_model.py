@@ -20,9 +20,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from code_graph_agent.agent import report_json, report_lines, run_scenario  # noqa: E402
-from code_graph_agent.index import build, load_repo  # noqa: E402
+from code_graph_agent.index import build, dangling, load_repo, reindex, stale_files  # noqa: E402
 from code_graph_agent.llm import DEFAULT_MODEL, OllamaClient, check_ollama  # noqa: E402
-from code_graph_agent.scenario import SCENARIOS  # noqa: E402
+from code_graph_agent.scenario import PROBE_EDITS, SCENARIOS  # noqa: E402
 from code_graph_agent.scripted import CONTROLS, check_control, run_control  # noqa: E402
 from code_graph_agent.tools import Workbench  # noqa: E402
 
@@ -74,6 +74,38 @@ def fake_checks() -> list[bool]:
     out.append(_say((st["untyped"], st["dynamic"], st["builtin_receiver_calls"]) == (2, 2, 3),
                     f"blind spots counted: {st['untyped']} untyped, {st['dynamic']} dynamic, "
                     f"{st['builtin_receiver_calls']} calls on built in values dropped"))
+    out += stale_checks(runs)
+    return out
+
+
+def stale_checks(runs) -> list[bool]:
+    """Day 3: a graph older than the files is never trusted silently (D13, D14)."""
+    out = []
+    files = load_repo()
+    r = runs["graph_edit_reindex"]
+    out.append(_say(r.passed and r.reindexed == [["shop/orders.py", "shop/pricing.py"]],
+                    "after the edit, reindex rebuilds pricing.py and its importer orders.py and answers right"))
+    s = runs["graph_edit_stale"]
+    out.append(_say(not s.passed and s.verdict["extra"] == ["shop.pricing.apply_discount"] and s.stale_answers == 1,
+                    "the stale policy answers from the old graph and keeps apply_discount"))
+    out.append(_say(runs["graph_edit_refuse"].passed and runs["graph_edit_refuse"].rules == ["S1"],
+                    "refuse returns S1 and the agent answers from the edited files"))
+    out.append(_say(not runs["edit_skipped"].passed and runs["edit_skipped"].verdict["edited"] is False,
+                    "the right names without making the edit fail the verdict"))
+    g = build(files)
+    for name, (p, o, n) in PROBE_EDITS.items():
+        new = dict(files, **{p: files[p].replace(o, n, 1)})
+        full = build(new)
+        part, done = reindex(g, new, stale_files(g, new))
+        only, _ = reindex(g, new, stale_files(g, new), follow_importers=False)
+        same = lambda x: set(x.edges) == set(full.edges) and set(x.unresolved) == set(full.unresolved)  # noqa: E731
+        out.append(_say(same(part) and (same(only) == (name == "drop_cents")),
+                        f"{name}: reindex with importers ({len(done)} files) equals a full rebuild; that file only "
+                        f"{'also does' if same(only) else 'does not'}"
+                        + (f" ({len(dangling(only))} dangling edges)" if dangling(only) else "")))
+    print(f"INFO after edit: graph reindex {r.calls} calls, {r.context_tokens} context tokens; "
+          f"refuse {runs['graph_edit_refuse'].calls} calls, {runs['graph_edit_refuse'].context_tokens}; "
+          f"files {runs['files_edit'].calls} calls, {runs['files_edit'].context_tokens}")
     return out
 
 
@@ -81,7 +113,7 @@ def live(model: str, record: str | None) -> list[bool]:
     out = []
     for sc in SCENARIOS.values():
         for mode in ("graph", "files"):
-            r = run_scenario(OllamaClient(model=model), sc, mode=mode)
+            r = run_scenario(OllamaClient(model=model), sc, mode=mode)    # an edit question uses reindex
             print("\n".join(report_lines(r)))
             if record:
                 with open(record, "a", encoding="utf-8") as fh:

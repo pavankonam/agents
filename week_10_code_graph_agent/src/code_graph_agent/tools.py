@@ -2,6 +2,12 @@
 
 Every result is JSON. Its length in tokens (four characters each) is what the
 model pays to read it, and it is paid again on each later turn (D6).
+
+Since day 3 a Workbench made with a stale policy also has `edit_file`, and every
+graph query first checks the files it depends on against the hashes the graph was
+built from (D13): `stale` answers from the old graph without a word, `refuse`
+returns S1 naming the edited files, `reindex` rebuilds them and their importers
+and answers from the new graph (D14).
 """
 
 from __future__ import annotations
@@ -10,7 +16,9 @@ import difflib
 import json
 import re
 
-from .index import Graph, Node
+import ast
+
+from .index import Graph, Node, reindex, stale_files
 
 MAX_DEPTH = 5
 MAX_GREP = 40
@@ -31,6 +39,11 @@ FILE_TOOLS = {
              {"pattern": "string"}),
     "read_file": ("Read one file with line numbers.", {"path": "string"}),
 }
+EDIT_TOOLS = {
+    "edit_file": ("Replace one exact piece of text in a file. old must appear exactly once; the result must "
+                  "still be valid Python.", {"path": "string", "old": "string", "new": "string"}),
+}
+POLICIES = ("stale", "refuse", "reindex")
 FINISH = {"finish": ("Give the final answer: the fully qualified names (like shop.money.to_cents) that answer "
                      "the question, and one sentence of explanation.", {"answer": "array", "summary": "string"})}
 MODES = {"graph": {**GRAPH_TOOLS, **FILE_TOOLS, **FINISH}, "files": {**FILE_TOOLS, **FINISH}}
@@ -119,11 +132,16 @@ def blind_spots(g: Graph, qnames: list[str]) -> tuple[list[dict], list[dict]]:
 class Workbench:
     """Runs tool calls for one mode and keeps the log and costs."""
 
-    def __init__(self, graph: Graph, files: dict[str, str], mode: str = "graph"):
+    def __init__(self, graph: Graph, files: dict[str, str], mode: str = "graph", policy: str | None = None):
         if mode not in MODES:
             raise ValueError(f"mode must be one of {sorted(MODES)}")
-        self.graph, self.files, self.mode = graph, files, mode
-        self.tools = MODES[mode]
+        if policy is not None and policy not in POLICIES:
+            raise ValueError(f"policy must be one of {POLICIES}")
+        self.graph, self.files, self.mode, self.policy = graph, dict(files), mode, policy
+        self.tools = MODES[mode] if policy is None else {**EDIT_TOOLS, **MODES[mode]}
+        self.edits: list[dict] = []
+        self.reindexed: list[list[str]] = []     # files rebuilt, one list per reindex
+        self.stale_answers = 0                   # graph answers given from a graph older than the files
         self.log: list[dict] = []
         self.finished: dict | None = None
         self.result_tokens = 0
@@ -140,10 +158,71 @@ class Workbench:
             out = {"error": f"tool '{name}' is not available in {self.mode} mode", "rule": "T1",
                    "available": sorted(self.tools)}
         else:
-            out = getattr(self, "_" + name)(**{k: v for k, v in args.items() if k in self.tools[name][1]})
+            kwargs = {k: v for k, v in args.items() if k in self.tools[name][1]}
+            out = (self._graph_call(name, kwargs) if name in GRAPH_TOOLS and self.policy is not None
+                   else getattr(self, "_" + name)(**kwargs))
         self.result_tokens += tokens(out)
         self.log.append({"tool": name, "args": args, "rule": out.get("rule"), "tokens": tokens(out)})
         return out
+
+    # stale graphs (D13, D14)
+    def depends_on(self, name: str, out: dict) -> set[str] | None:
+        """Files a graph answer rests on; None means every file.
+
+        callers and subclasses can gain an answer from any file, and so can an error
+        (a new symbol may be defined anywhere). find_symbol and callees rest on the files
+        of the names they return and the files those import.
+        """
+        if name in ("callers", "subclasses") or "error" in out:
+            return None
+        names = [out.get("name") or out.get("symbol")] + [c["name"] for c in out.get("callees", [])]
+        paths = {self.graph.nodes[q].path for q in names if q in self.graph.nodes}
+        mods = {n.path: n.qname for n in self.graph.nodes.values() if n.kind == "module"}
+        for p in list(paths):
+            for d in self.graph.deps.get(p, ()):
+                paths |= {path for path, mod in mods.items() if d == mod or d.startswith(mod + ".")}
+        return paths
+
+    def _graph_call(self, name: str, kwargs: dict) -> dict:
+        stale = stale_files(self.graph, self.files)
+        if stale and self.policy == "reindex":
+            self.graph, done = reindex(self.graph, self.files, stale)
+            self.reindexed.append(done)
+            out = getattr(self, "_" + name)(**kwargs)
+            return {**out, "reindexed": done}
+        out = getattr(self, "_" + name)(**kwargs)
+        if not stale:
+            return out
+        deps = self.depends_on(name, out)
+        hit = stale if deps is None else sorted(set(stale) & deps)
+        if not hit:
+            return out
+        if self.policy == "refuse":
+            return {"error": f"the graph is older than {', '.join(hit)}, edited since it was built", "rule": "S1",
+                    "stale": hit, "hint": "read the edited files, or use grep and read_file for this question"}
+        self.stale_answers += 1
+        return out          # policy "stale": the old answer, silently
+
+    # edits
+    def _edit_file(self, path: str = "", old: str = "", new: str = "") -> dict:
+        path = str(path).lstrip("./")
+        if path not in self.files:
+            return {"error": f"no file '{path}'", "rule": "F1",
+                    "did_you_mean": difflib.get_close_matches(path, list(self.files), n=3)}
+        old, new, src = str(old), str(new), self.files[path]
+        n = src.count(old) if old else 0
+        if n != 1:
+            return {"error": f"old text appears {n} times in {path}, it must appear exactly once",
+                    "rule": "E1" if n == 0 else "E2"}
+        text = src.replace(old, new, 1)
+        try:
+            ast.parse(text, filename=path)
+        except SyntaxError as exc:
+            return {"error": f"the edit leaves {path} invalid: {exc.msg} at line {exc.lineno}", "rule": "E3"}
+        self.files[path] = text
+        self.edits.append({"path": path, "old": old, "new": new})
+        line = src[:src.index(old)].count("\n") + 1
+        return {"ok": True, "path": path, "line": line}
 
     # graph tools
     def _find_symbol(self, name: str = "") -> dict:

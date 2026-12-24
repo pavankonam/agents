@@ -1,7 +1,9 @@
 """Questions about the fixture repository with answers written by hand (D5).
 
 The expected names were worked out by reading the fixture, not by asking the
-graph, so the tests can check the indexer against them.
+graph, so the tests can check the indexer against them. A scenario with an edit
+(day 3) asks for a change first; it passes only if the file ends up exactly as
+the edit makes it, and the answer is about the code after the edit (D16).
 """
 
 from __future__ import annotations
@@ -18,8 +20,16 @@ class Scenario:
     question: str
     expected: frozenset[str]
     why: str           # what makes the question hard with file tools alone
+    edit: tuple | None = None    # (path, old, new) the question asks for before it is answered
 
-    def verdict(self, graph: Graph, finished: dict | None) -> dict:
+    def edited_text(self, files: dict[str, str]) -> str | None:
+        if self.edit is None:
+            return None
+        path, old, new = self.edit
+        return files[path].replace(old, new, 1)
+
+    def verdict(self, graph: Graph, finished: dict | None, files: dict[str, str] | None = None,
+                original: dict[str, str] | None = None) -> dict:
         given = (finished or {}).get("answer", [])
         named, unknown = set(), []
         for a in given:
@@ -30,8 +40,11 @@ class Scenario:
                 named.add(node.qname)
         missing = sorted(self.expected - named)
         extra = sorted(named - self.expected)
-        return {"passed": finished is not None and not missing and not extra and not unknown,
-                "finished": finished is not None, "missing": missing, "extra": extra, "unknown": unknown,
+        edited = True
+        if self.edit is not None:
+            edited = files is not None and original is not None and files.get(self.edit[0]) == self.edited_text(original)
+        return {"passed": finished is not None and not missing and not extra and not unknown and edited,
+                "finished": finished is not None, "edited": edited, "missing": missing, "extra": extra, "unknown": unknown,
                 "given": list(given)}
 
 
@@ -55,4 +68,21 @@ SCENARIOS = {s.name: s for s in [
              "Which functions or methods in this repository call shop.models.Order.subtotal directly?",
              frozenset({"shop.models.Order.total", "shop.pricing.apply_discount"}),
              "apply_discount calls it on a parameter with no annotation, so the graph lists it only as possible"),
+    Scenario("callers_after_edit",
+             "First edit shop/pricing.py so that apply_discount computes cents itself: replace "
+             "`return cents(order.subtotal() * (1 - rate))` with `return round(order.subtotal() * (1 - rate) * 100)`. "
+             "Then answer: which functions or methods call shop.money.to_cents directly now?",
+             frozenset({"shop.money.format_price", "shop.models.Order.total"}),
+             "the graph was built before the edit and still lists apply_discount as a caller",
+             ("shop/pricing.py", "return cents(order.subtotal() * (1 - rate))",
+              "return round(order.subtotal() * (1 - rate) * 100)")),
 ]}
+
+
+# edits that probe a partial rebuild (D14): the first is the scenario's, the other two
+# change what other files resolve to, so rebuilding only the edited file is not enough
+PROBE_EDITS = {
+    "drop_cents": SCENARIOS["callers_after_edit"].edit,
+    "rename_to_cents": ("shop/money.py", "def to_cents(amount):", "def to_cent_amount(amount):"),
+    "unannotate_connect": ("shop/db.py", "def connect() -> Store:", "def connect():"),
+}

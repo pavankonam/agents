@@ -6,11 +6,11 @@ import argparse
 import json
 
 from .agent import report_json, report_lines, run_scenario
-from .index import build, load_repo
+from .index import build, dangling, load_repo, reindex, stale_files
 from .llm import DEFAULT_MODEL, OllamaClient, check_ollama
-from .scenario import SCENARIOS
+from .scenario import PROBE_EDITS, SCENARIOS
 from .scripted import CONTROLS, check_control, run_control
-from .tools import GRAPH_TOOLS, FILE_TOOLS, MODES, Workbench
+from .tools import GRAPH_TOOLS, FILE_TOOLS, MODES, POLICIES, Workbench
 
 
 def main(argv=None) -> int:
@@ -22,10 +22,12 @@ def main(argv=None) -> int:
     q.add_argument("arg", nargs="?", default="")
     q.add_argument("--depth", type=int, default=1)
     sub.add_parser("controls", help="run every scripted control, no Ollama")
+    sub.add_parser("stale", help="apply the edit of callers_after_edit and ask callers to_cents under each policy")
     r = sub.add_parser("run", help="ask a local model one question, or run one control")
     r.add_argument("--scenario", choices=sorted(SCENARIOS), default="callers_to_cents")
     r.add_argument("--mode", choices=sorted(MODES), default="graph")
     r.add_argument("--model", default=DEFAULT_MODEL)
+    r.add_argument("--policy", choices=POLICIES, help="stale graph policy (default reindex for a question with an edit)")
     r.add_argument("--control", choices=sorted(CONTROLS), help="replay a scripted control instead")
     r.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
@@ -56,6 +58,8 @@ def main(argv=None) -> int:
             print(f"{'ok ' if not diffs else 'BAD'} {name:<26} {c.mode:<5} {'PASS' if res.passed else 'FAIL'} "
                   f"calls {res.calls:>2} context {res.context_tokens:>5}  {'; '.join(diffs) or c.note}")
         return 1 if bad else 0
+    if a.cmd == "stale":
+        return _stale()
     if a.control:
         res = run_control(a.control)
     else:
@@ -63,6 +67,37 @@ def main(argv=None) -> int:
         if not ok:
             print(msg)
             return 4
-        res = run_scenario(OllamaClient(a.model), SCENARIOS[a.scenario], mode=a.mode)
+        res = run_scenario(OllamaClient(a.model), SCENARIOS[a.scenario], mode=a.mode, policy=a.policy)
     print(json.dumps(report_json(res), indent=2) if a.json else "\n".join(report_lines(res)))
     return 0 if res.passed else 1
+
+
+def _stale() -> int:
+    """What each policy answers after the edit, and whether a partial rebuild matches a full one."""
+    files = load_repo()
+    sc = SCENARIOS["callers_after_edit"]
+    path, old, new = sc.edit
+    print(f"edit {path}: {old} -> {new}")
+    ok = True
+    for policy in POLICIES:
+        bench = Workbench(build(files), files, "graph", policy)
+        bench.call("edit_file", {"path": path, "old": old, "new": new})
+        out = bench.call("callers", {"symbol": "shop.money.to_cents"})
+        got = sorted(c["name"] for c in out.get("callers", []))
+        right = set(got) == sc.expected
+        print(f"  {policy:<8} " + (f"{out['rule']} {out['error']}" if "error" in out else
+                                    f"{'right' if right else 'WRONG'} {', '.join(got)}"
+                                    + (f"  (reindexed {', '.join(out['reindexed'])})" if "reindexed" in out else "")))
+        ok &= (policy == "stale") != right if "error" not in out else policy == "refuse"
+    g = build(files)
+    for name, (p, o, n) in PROBE_EDITS.items():
+        edited = dict(files, **{p: files[p].replace(o, n, 1)})
+        full = build(edited)
+        for follow in (True, False):
+            part, done = reindex(g, edited, stale_files(g, edited), follow_importers=follow)
+            same = set(part.edges) == set(full.edges) and set(part.unresolved) == set(full.unresolved)
+            ok &= same or not follow
+            print(f"  {name:<18} reindex {'with importers' if follow else 'that file only'}: {len(done)} "
+                  f"file{'s' if len(done) != 1 else ''}, {'same as' if same else 'differs from'} a full rebuild, "
+                  f"{len(dangling(part))} dangling edges")
+    return 0 if ok else 1

@@ -21,6 +21,7 @@ HOW = {
              "include only the ones that really call the symbol.",
     "files": "You have file tools: list_files, grep and read_file.",
 }
+EDIT_HOW = " You can change a file with edit_file. Answer about the code as it is after your edits."
 
 
 @dataclass
@@ -36,15 +37,22 @@ class RunResult:
     rules: list[str]
     log: list[dict]
     graph_calls: int = 0
+    policy: str | None = None
+    reindexed: list = field(default_factory=list)
+    stale_answers: int = 0
     transcript: list[dict] = field(default_factory=list)
 
 
 def run_scenario(client: LLMClient, scenario: Scenario, *, mode: str = "graph", max_calls: int = 16,
-                 graph: Graph | None = None, files: dict[str, str] | None = None) -> RunResult:
+                 graph: Graph | None = None, files: dict[str, str] | None = None,
+                 policy: str | None = None) -> RunResult:
     files = files if files is not None else load_repo()
     graph = graph if graph is not None else build(files)
-    bench = Workbench(graph, files, mode)
-    messages = [{"role": "system", "content": SYSTEM.format(how=HOW[mode])},
+    if policy is None and scenario.edit is not None:
+        policy = "reindex"      # a question that edits needs the edit tool; the default policy is D14
+    bench = Workbench(graph, files, mode, policy)
+    how = HOW[mode] + (EDIT_HOW if policy else "")
+    messages = [{"role": "system", "content": SYSTEM.format(how=how)},
                 {"role": "user", "content": scenario.question}]
     calls = turns = quiet = context = 0
     while calls < max_calls and bench.finished is None:
@@ -67,14 +75,15 @@ def run_scenario(client: LLMClient, scenario: Scenario, *, mode: str = "graph", 
             messages.append({"role": "tool", "tool_name": c.name, "content": json.dumps(out)})
             if bench.finished is not None or calls >= max_calls:
                 break
-    v = scenario.verdict(graph, bench.finished)
+    v = scenario.verdict(graph, bench.finished, bench.files, files)
     graph_calls = sum(e["tool"] in ("find_symbol", "callers", "callees", "subclasses") for e in bench.log)
     return RunResult(scenario.name, mode, v["passed"], v, calls, turns, bench.result_tokens, context,
-                     [e["rule"] for e in bench.log if e["rule"]], bench.log, graph_calls, messages)
+                     [e["rule"] for e in bench.log if e["rule"]], bench.log, graph_calls, policy,
+                     bench.reindexed, bench.stale_answers, messages)
 
 
 def report_lines(r: RunResult) -> list[str]:
-    lines = [f"scenario {r.scenario}  mode {r.mode}"]
+    lines = [f"scenario {r.scenario}  mode {r.mode}" + (f"  policy {r.policy}" if r.policy else "")]
     for i, e in enumerate(r.log, 1):
         lines.append(f"  call {i:>2} {e['tool']} {json.dumps(e['args'])} -> {e['tokens']} tokens"
                      + (f" [{e['rule']}]" if e["rule"] else ""))
@@ -83,6 +92,8 @@ def report_lines(r: RunResult) -> list[str]:
                  f"context tokens {r.context_tokens}, rules {','.join(r.rules) or '-'}")
     lines.append(f"  missing {v['missing'] or '-'}, extra {v['extra'] or '-'}, "
                  f"unknown {[u['name'] for u in v['unknown']] or '-'}")
+    if r.policy:
+        lines.append(f"  edited {v['edited']}, reindexed {r.reindexed or '-'}, stale answers {r.stale_answers}")
     lines.append(f"  verdict: {'PASS' if r.passed else 'FAIL'}")
     return lines
 

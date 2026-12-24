@@ -41,3 +41,23 @@ Answer: Files: 4 calls and 1515 context tokens against 3 calls and 2109 for the 
 Verified: `controls` prints `graph_subtotal` 3 calls 2109 and `files_subtotal` 4 calls 1515; `test_possible_caller_must_be_read_and_files_are_cheaper_here`. **PASS**
 
 Day 2 result: 4/4 PASS.
+
+## Day 3 (2026-12-24)
+
+**Q9. After the edit to `pricing.py`, does the `refuse` policy refuse `callees shop.db.connect`?**
+Answer (from memory): No. `callees` rests on the files of the names it returns and the modules they import. `connect` returns `Store`, both in `db.py`, which imports nothing, and `db.py` is not stale. `callees create_order` is refused, since `orders.py` imports `shop.pricing`.
+Verified: `test_refuse_names_the_edited_file_and_only_for_answers_that_rest_on_it`. **PASS**
+
+**Q10. Why does reindex rebuild `orders.py` when only `pricing.py` was edited?**
+Answer: `orders.py` imports `apply_discount` from `shop.pricing`, and an importer's edges resolve through what the edited module defines. For this edit rebuilding `pricing.py` alone gives the same graph, but for a rename or a removed annotation it does not, so the rule rebuilds importers every time.
+Verified: `python3 -m code_graph_agent stale` prints `drop_cents ... that file only: 1 file, same as a full rebuild` and `differs` for the other two probes; `test_importers_follow_relative_and_absolute_imports`. **PASS**
+
+**Q11. Rename `to_cents` and rebuild only `money.py`: how many dangling edges, and from where?**
+Answer (from memory): 2, from `Order.total` and `apply_discount`. `format_price` calls it too but lives in `money.py`, so its edge was rebuilt and is now a missing site.
+Verified: `test_reindex_of_one_file_misses_a_rename_and_a_lost_annotation` gives the two edges. The second half was wrong: `format_price` calls `to_cents(amount)` in the same module, and the probe renames only the definition, so in the rebuilt `money.py` that call is a `missing` site only if `_missing` sees it. It did not: `to_cents` is neither a node nor an import of `money.py`, so it fell through to `untyped`. **FAIL**, fixed the same day: `_missing` now also reports a bare name that its file neither defines, imports nor binds anywhere and that is not a builtin (D15), and `test_a_rename_that_misses_its_callers_is_reported_missing` lists all three sites. Rechecked. **PASS after fix**
+
+**Q12. What did the day 2 indexer do with the renamed fixture?**
+Answer: It crashed with `KeyError: 'shop.money.to_cents'`, because `_resolve` returned the import target of `cents` and `_targets` looked it up in `g.nodes`.
+Verified: building the renamed fixture with `index.py` from commit 8fe658e raises `KeyError 'shop.money.to_cents'`; today's index keeps the sites as `missing` (D15). **PASS**
+
+Day 3 result: 3/4 PASS on first answer, 4/4 after the fix.
