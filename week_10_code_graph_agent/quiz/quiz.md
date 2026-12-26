@@ -61,3 +61,23 @@ Answer: It crashed with `KeyError: 'shop.money.to_cents'`, because `_resolve` re
 Verified: building the renamed fixture with `index.py` from commit 8fe658e raises `KeyError 'shop.money.to_cents'`; today's index keeps the sites as `missing` (D15). **PASS**
 
 Day 3 result: 3/4 PASS on first answer, 4/4 after the fix.
+
+## Day 4 (2026-12-26)
+
+**Q13. Which lines does a full rename of `to_cents` change, and which line that uses it stays as it is?**
+Answer (from memory): Five lines: the `def` and the call in `format_price` in `money.py`, the import and the call in `Order.total` in `models.py`, and the import in `pricing.py`, which becomes `to_cent_amount as cents`. The call `cents(...)` in `apply_discount` stays, it writes the alias.
+Verified: `_R` in `scripted.py` has the five edits, `graph_rename` passes with them; `references` marks the `apply_discount` call `through_alias: cents` (`test_references_lists_definition_imports_and_calls_with_their_text`). **PASS**
+
+**Q14. Why are the fixture tests not enough to judge the rename?**
+Answer (from memory): No test calls `Order.total`. Renaming everything except its call passes both fixture tests; the fresh index has a `missing` site in `Order.total` and `Order.total` is a lost caller, so the verdict fails.
+Verified: `files_rename_tests_pass` ends FAIL with tests passing; `test_missing_the_call_in_order_total_passes_the_tests_but_not_the_index`. **PASS**
+
+**Q15. Which mode is cheaper on `rename_to_cents`, and why?**
+Answer: Files, 1244 against 2747 context tokens, both 7 calls. One grep for `\bto_cents\b` shows all five lines, the alias import included, because the alias is written beside the name; `references` returns more text and graph mode sends more schemas each turn.
+Verified: `controls` prints `graph_rename` 7 calls 2747 and `files_rename` 7 calls 1244; `test_change_controls_and_cost`. **PASS**
+
+**Q16. Rename `Order.subtotal` to `net` and update only `models.py`: does the index check catch it?**
+Answer (from memory): No. `order.subtotal()` in `apply_discount` is untyped before and after, so no caller edge is lost and no unresolved site is new. The fixture tests catch it (`AttributeError`, since `create_order` calls `apply_discount`), `leftover_text` points at the line, and `references Order.subtotal` lists `apply_discount` under `possible` before the edit.
+Verified: `test_rename_of_a_method_keeps_callers_through_self`; running the check prints `tests_pass False`, `AttributeError: 'Order' object has no attribute 'subtotal'`, `lost_callers []`, `new_sites []`, `leftover_text ['shop/pricing.py:10: ...']`; `query references Order.subtotal` lists the possible caller. **PASS**
+
+Day 4 result: 4/4 PASS.

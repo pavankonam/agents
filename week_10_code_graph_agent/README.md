@@ -1,10 +1,10 @@
 # Code Graph Agent (week 10)
 
-An agent that answers questions about a Python repository (who calls this, what is affected if it changes, what inherits from it) through a code graph built with `ast`, compared with the same agent using only `grep` and `read_file`. The graph follows imports under other names, `self` and `super()`, and types values where the source states it (constructor calls, annotations, literals). Every call it still cannot type is reported with a reason, as a possible caller or as a dynamic dispatch gap, instead of guessed. Since day 3 the agent can edit files, and a graph older than the files it rests on is never trusted silently: it is refused or rebuilt. Answers are checked against names written by hand.
+An agent that answers questions about a Python repository (who calls this, what is affected if it changes, what inherits from it) through a code graph built with `ast`, compared with the same agent using only `grep` and `read_file`. The graph follows imports under other names, `self` and `super()`, and types values where the source states it (constructor calls, annotations, literals). Every call it still cannot type is reported with a reason, as a possible caller or as a dynamic dispatch gap, instead of guessed. Since day 3 the agent can edit files, and a graph older than the files it rests on is never trusted silently: it is refused or rebuilt. Since day 4 it can be asked for a rename, judged on the repository: the fixture's tests and a fresh index must both be clean. Answers to questions are checked against names written by hand.
 
 Prompted by Google's SpannerCG release (2026-12-19), which claims up to 50 percent fewer tokens and 65 percent fewer tool calls for coding agents, and the CodeCompass study (arXiv 2602.20048).
 
-Status: day 3 of 7. See [PRD.md](PRD.md) for the plan, [decision.md](decision.md) for the reasoning and [flow.md](flow.md) for the diagram.
+Status: day 4 of 7. See [PRD.md](PRD.md) for the plan, [decision.md](decision.md) for the reasoning and [flow.md](flow.md) for the diagram.
 
 ## Run it
 
@@ -15,12 +15,14 @@ cd week_10_code_graph_agent/src
 python3 -m code_graph_agent index                       # what the graph holds, and the 4 sites it cannot type
 python3 -m code_graph_agent query callers connect --depth 3
 python3 -m code_graph_agent query callers Store.get        # an edge, a possible caller and a gap
-python3 -m code_graph_agent controls                    # 23 scripted runs, no Ollama
+python3 -m code_graph_agent query references to_cents  # what a rename has to touch
+python3 -m code_graph_agent controls                    # 28 scripted runs, no Ollama
 python3 -m code_graph_agent stale                       # the three policies after an edit, and partial rebuilds
 ollama pull qwen3:4b
 python3 -m code_graph_agent run --scenario impact_connect --mode graph
 python3 -m code_graph_agent run --scenario impact_connect --mode files
 python3 -m code_graph_agent run --scenario callers_after_edit --policy reindex
+python3 -m code_graph_agent run --scenario rename_to_cents --mode graph
 cd .. && python3 -m pytest -q && python3 quiz/quiz_model.py --fake
 ```
 
@@ -35,6 +37,7 @@ Set `CODEGRAPH_MODEL` or pass `--model` to use another model.
 | `subclasses_order` | What inherits from `shop.models.Order`? | `GiftOrder` names `RushOrder` as its base |
 | `callers_subtotal` | Who calls `shop.models.Order.subtotal` directly? | nothing for grep; the graph's edges miss `apply_discount`, which calls it on an unannotated parameter |
 | `callers_after_edit` | Edit `apply_discount` to compute cents itself, then: who calls `to_cents` directly? | nothing for grep; a graph built before the edit still lists `apply_discount` |
+| `rename_to_cents` | Rename `to_cents` to `to_cent_amount` everywhere, keep the alias | nothing for grep; `callers` misses the imports, and the tests miss `Order.total` |
 
 ## What the graph cannot see
 
@@ -52,20 +55,34 @@ The graph keeps a hash of each file it was built from. Before a graph query answ
 
 Rebuilding only the edited file is not enough. Renaming `to_cents` and rebuilding `money.py` alone leaves 2 dangling edges; removing `-> Store` from `connect` and rebuilding `db.py` alone keeps `store.put` and `store.get` as edges though they are untyped now. Rebuilding the importers too matches a full rebuild on all three probe edits (2, 5 and 4 of 10 files). A call to a name the repository no longer defines is a `missing` site, so a broken rename shows up instead of crashing the index (it did on day 2).
 
+## Change tasks
+
+`rename_to_cents` is judged on the repository, not on the answer. The edited files must pass every fixture test (run in a scratch folder), and a fresh index must have no `to_cents`, define `to_cent_amount`, keep every caller and have no unresolved site the original did not have. Lines still naming `to_cents` are listed. In graph mode a change task gets `references`: the definition, each import (an alias is marked) and each call, with the text of its line.
+
+| Control | Result | Why |
+| --- | --- | --- |
+| `graph_rename` | PASS, 7 calls, 2747 context tokens | references, five edits |
+| `files_rename` | PASS, 7 calls, 1244 context tokens | one grep shows all five lines |
+| `graph_rename_callers_only` | FAIL, ImportError | `callers` lists calls, not imports |
+| `files_rename_tests_pass` | FAIL, tests pass | no test calls `Order.total`; the fresh index has a missing site there |
+| `rename_ambiguous_edit` | PASS with E2 | the bare name appears twice in `models.py` |
+
+The two checks cover each other: renaming `Order.subtotal` in `models.py` only leaves the index unchanged, since `order.subtotal()` in `apply_discount` was never an edge, and the tests fail with `AttributeError`.
+
 ## Rules
 
 | Rule | Meaning |
 | --- | --- |
 | G1 | No symbol by that name; close names are suggested |
 | G2 | The name matches several symbols; the candidates are listed |
-| G3 | `subclasses` asked of something that is not a class |
+| G3 | `subclasses` asked of something that is not a class, or `references` of a module |
 | T1 | The tool is not available in this mode |
 | F1, F2 | No such file; bad regular expression |
 | S1 | The graph is older than a file this answer rests on (policy `refuse`) |
 | E1, E2, E3 | `edit_file`: old text not found, found more than once, or the edit leaves invalid Python |
 | A1 | A name in the answer matches nothing, or several things |
 
-## Results (scripted controls, day 3)
+## Results (scripted controls, day 4)
 
 | Question | Graph calls | Graph context tokens | Files calls | Files context tokens |
 | --- | --- | --- | --- | --- |
@@ -74,5 +91,6 @@ Rebuilding only the edited file is not enough. Renaming `to_cents` and rebuildin
 | subclasses_order | 2 | 1180 | 2 | 560 |
 | callers_subtotal | 3 | 2109 | 4 | 1515 |
 | callers_after_edit (reindex) | 3 | 2110 | 5 | 2238 |
+| rename_to_cents | 7 | 2747 | 7 | 1244 |
 
-The graph wins where text search needs reads to find the enclosing function, and loses where one grep shows the answer, because graph mode sends twice the tool schemas on every turn. On `callers_subtotal` the graph also needs a read, to confirm the possible caller. Day 1 numbers were 1212, 2102, 1308, 4992, 1132 and 560: the longer `callers` description and the fixture's new lines moved them. A run that trusts the edges alone fails `callers_subtotal`. After an edit, `reindex` is slightly cheaper than files, `refuse` costs the most (6 calls, 4712 context tokens, since the agent falls back to reading), and `stale` is wrong. Runs without an edit have no `edit_file` tool, so the first four rows keep their day 2 numbers. Live runs with qwen3:4b are pending.
+The graph wins where text search needs reads to find the enclosing function, and loses where one grep shows the answer, because graph mode sends twice the tool schemas on every turn. On `callers_subtotal` the graph also needs a read, to confirm the possible caller. Day 1 numbers were 1212, 2102, 1308, 4992, 1132 and 560: the longer `callers` description and the fixture's new lines moved them. A run that trusts the edges alone fails `callers_subtotal`. After an edit, `reindex` is slightly cheaper than files, `refuse` costs the most (6 calls, 4712 context tokens, since the agent falls back to reading), and `stale` is wrong. Runs without an edit have no `edit_file` tool, so the first four rows keep their day 2 numbers. On the rename files cost less than half: one grep shows every line to change, so three of six questions now favour files. Live runs with qwen3:4b are pending.

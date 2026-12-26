@@ -75,6 +75,32 @@ def fake_checks() -> list[bool]:
                     f"blind spots counted: {st['untyped']} untyped, {st['dynamic']} dynamic, "
                     f"{st['builtin_receiver_calls']} calls on built in values dropped"))
     out += stale_checks(runs)
+    out += change_checks(runs)
+    return out
+
+
+def change_checks(runs) -> list[bool]:
+    """Day 4: a rename passes only if the repository does (D17, D18)."""
+    out = []
+    g = runs["graph_rename"].verdict["change"]
+    out.append(_say(runs["graph_rename"].passed and runs["files_rename"].passed and g["leftover_text"] == [],
+                    "the full rename passes in both modes: tests pass, to_cents gone, no lost caller, no new site"))
+    t = runs["files_rename_tests_pass"].verdict["change"]
+    out.append(_say(t["tests_pass"] and not runs["files_rename_tests_pass"].passed
+                    and t["lost_callers"] == ["shop.models.Order.total"],
+                    "missing the call in Order.total passes the fixture tests and fails on the fresh index"))
+    c = runs["graph_rename_callers_only"].verdict["change"]
+    out.append(_say(not c["tests_pass"] and len(c["new_sites"]) == 2,
+                    "renaming only what callers lists leaves both imports: ImportError and 2 missing sites"))
+    files = load_repo()
+    ref = Workbench(build(files), files, "graph", "reindex", change=True).call("references", {"symbol": "to_cents"})
+    out.append(_say([i.get("alias") for i in ref["imports"]] == [None, "cents"] and len(ref["calls"]) == 3
+                    and sum("through_alias" in x for x in ref["calls"]) == 1,
+                    "references gives 2 imports (one aliased as cents) and 3 calls, one written through the alias"))
+    out.append(_say(runs["rename_ambiguous_edit"].passed and runs["rename_ambiguous_edit"].rules == ["E2"],
+                    "an edit of the bare name in models.py is E2, the agent edits each line instead"))
+    print(f"INFO rename: graph {runs['graph_rename'].calls} calls, {runs['graph_rename'].context_tokens} context "
+          f"tokens; files {runs['files_rename'].calls} calls, {runs['files_rename'].context_tokens}")
     return out
 
 

@@ -10,7 +10,7 @@ from .index import build, dangling, load_repo, reindex, stale_files
 from .llm import DEFAULT_MODEL, OllamaClient, check_ollama
 from .scenario import PROBE_EDITS, SCENARIOS
 from .scripted import CONTROLS, check_control, run_control
-from .tools import GRAPH_TOOLS, FILE_TOOLS, MODES, POLICIES, Workbench
+from .tools import CHANGE_TOOLS, GRAPH_TOOLS, FILE_TOOLS, MODES, POLICIES, Workbench
 
 
 def main(argv=None) -> int:
@@ -18,7 +18,7 @@ def main(argv=None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("index", help="build the graph of the fixture repository and print what it holds")
     q = sub.add_parser("query", help="call one graph or file tool by hand")
-    q.add_argument("tool", choices=sorted({**GRAPH_TOOLS, **FILE_TOOLS}))
+    q.add_argument("tool", choices=sorted({**GRAPH_TOOLS, **CHANGE_TOOLS, **FILE_TOOLS}))
     q.add_argument("arg", nargs="?", default="")
     q.add_argument("--depth", type=int, default=1)
     sub.add_parser("controls", help="run every scripted control, no Ollama")
@@ -42,7 +42,7 @@ def main(argv=None) -> int:
         return 0
     if a.cmd == "query":
         files = load_repo()
-        bench = Workbench(build(files), files, "graph")
+        bench = Workbench(build(files), files, "graph", change=True)
         key = {"find_symbol": "name", "grep": "pattern", "read_file": "path"}.get(a.tool, "symbol")
         args = {} if a.tool == "list_files" else {key: a.arg}
         if a.tool in ("callers", "callees"):

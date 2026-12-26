@@ -3,13 +3,16 @@
 The expected names were worked out by reading the fixture, not by asking the
 graph, so the tests can check the indexer against them. A scenario with an edit
 (day 3) asks for a change first; it passes only if the file ends up exactly as
-the edit makes it, and the answer is about the code after the edit (D16).
+the edit makes it, and the answer is about the code after the edit (D16). A change
+task (day 4) has no hand written names: it passes when the edited repository does
+(D18), and the names given to finish are reported, not graded.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 
+from .change import Rename
 from .index import Graph
 from .tools import resolve_symbol
 
@@ -21,6 +24,7 @@ class Scenario:
     expected: frozenset[str]
     why: str           # what makes the question hard with file tools alone
     edit: tuple | None = None    # (path, old, new) the question asks for before it is answered
+    change: Rename | None = None  # a change task: the verdict comes from the repository (D18)
 
     def edited_text(self, files: dict[str, str]) -> str | None:
         if self.edit is None:
@@ -31,6 +35,10 @@ class Scenario:
     def verdict(self, graph: Graph, finished: dict | None, files: dict[str, str] | None = None,
                 original: dict[str, str] | None = None) -> dict:
         given = (finished or {}).get("answer", [])
+        if self.change is not None:
+            res = self.change.check(original if original is not None else files, files)
+            return {"passed": finished is not None and res["passed"], "finished": finished is not None,
+                    "edited": True, "missing": [], "extra": [], "unknown": [], "given": list(given), "change": res}
         named, unknown = set(), []
         for a in given:
             node, err = resolve_symbol(graph, a)
@@ -76,6 +84,14 @@ SCENARIOS = {s.name: s for s in [
              "the graph was built before the edit and still lists apply_discount as a caller",
              ("shop/pricing.py", "return cents(order.subtotal() * (1 - rate))",
               "return round(order.subtotal() * (1 - rate) * 100)")),
+    Scenario("rename_to_cents",
+             "Rename the function shop.money.to_cents to to_cent_amount and update every place that uses it, "
+             "so the program works as before. Keep any import alias as it is. When done, call finish with the "
+             "functions or methods whose code you changed.",
+             frozenset(),
+             "the alias import `to_cents as cents` must change while the calls through `cents` must not, and no "
+             "test calls Order.total, so the tests pass with its call left unrenamed",
+             change=Rename("shop.money.to_cents", "to_cent_amount")),
 ]}
 
 

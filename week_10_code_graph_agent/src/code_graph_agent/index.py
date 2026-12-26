@@ -14,7 +14,9 @@ rename that missed a caller (D15). Nothing is guessed.
 
 Each file's hash is stamped on the graph, so a query can tell when the source has
 moved on from it (D13), and `reindex` rebuilds only the files that changed and the
-files that import them (D14).
+files that import them (D14). Since day 4 every import line is kept as a site,
+so a rename can be planned from the graph: the definition, each import and each
+call that writes the name (D17).
 """
 
 from __future__ import annotations
@@ -64,6 +66,15 @@ class Unresolved:
     targets: tuple | None = None  # dynamic only: what it may reach, None when the source does not say
 
 
+@dataclass(frozen=True)
+class ImportSite:
+    path: str
+    line: int
+    local: str     # the name the import binds, e.g. "cents"
+    target: str    # what it points at, e.g. "shop.money.to_cents"
+    alias: bool    # written with `as`, so calls in this file use the local name (day 4)
+
+
 @dataclass
 class Graph:
     nodes: dict[str, Node] = field(default_factory=dict)
@@ -77,6 +88,7 @@ class Graph:
     builtin_calls: int = 0       # method calls on built in values, dropped like len and sum
     hashes: dict[str, str] = field(default_factory=dict)                 # path -> hash of the indexed text
     deps: dict[str, frozenset] = field(default_factory=dict)             # path -> names its imports point at
+    imports: list[ImportSite] = field(default_factory=list)              # every import line, for a rename (D17)
 
     def out(self, qname: str, kinds=("calls", "instantiates")) -> list[Edge]:
         return [e for e in self.edges if e.src == qname and e.kind in kinds]
@@ -177,10 +189,14 @@ def build(files: dict[str, str]) -> Graph:
                 for a in stmt.names:
                     # `import shop.money` binds `shop`; `import shop.money as m` binds `m` to the module
                     m.imports[a.asname or a.name.split(".")[0]] = a.name if a.asname else a.name.split(".")[0]
+                    g.imports.append(ImportSite(path, stmt.lineno, a.asname or a.name.split(".")[0], a.name,
+                                                bool(a.asname)))
             elif isinstance(stmt, ast.ImportFrom):
                 target = _relative(path, stmt.level, stmt.module) if stmt.level else stmt.module
                 for a in stmt.names:
                     m.imports[a.asname or a.name] = f"{target}.{a.name}"
+                    g.imports.append(ImportSite(path, stmt.lineno, a.asname or a.name, f"{target}.{a.name}",
+                                                bool(a.asname)))
         g.deps[path] = frozenset(m.imports.values()) | frozenset(
             a.name for s in tree.body if isinstance(s, ast.Import) for a in s.names)
     for m in mods:
@@ -582,6 +598,7 @@ def reindex(g: Graph, files: dict[str, str], paths, follow_importers: bool = Tru
     out.unresolved = [u for u in g.unresolved if keep(u.path)] + [u for u in fresh.unresolved if not keep(u.path)]
     out.hashes = {p: h for p, h in g.hashes.items() if keep(p)}
     out.hashes.update({p: h for p, h in fresh.hashes.items() if not keep(p)})
+    out.imports = [i for i in g.imports if keep(i.path)] + [i for i in fresh.imports if not keep(i.path)]
     out.deps = {p: d for p, d in g.deps.items() if keep(p)}
     out.deps.update({p: d for p, d in fresh.deps.items() if not keep(p)})
     out.bases, out.returns, out.vars = fresh.bases, fresh.returns, fresh.vars

@@ -37,6 +37,20 @@ AFTER = sorted(SCENARIOS["callers_after_edit"].expected)
 _path, _old, _new = SCENARIOS["callers_after_edit"].edit
 EDIT = [("edit_file", {"path": _path, "old": _old, "new": _new})]
 
+# the rename of day 4: two definitions-file edits, the import and call in models.py, the alias import (D18)
+_R = [("shop/money.py", "def to_cents(amount):", "def to_cent_amount(amount):"),
+      ("shop/money.py", "${to_cents(amount)", "${to_cent_amount(amount)"),
+      ("shop/models.py", "from .money import to_cents", "from .money import to_cent_amount"),
+      ("shop/models.py", "return to_cents(self.subtotal())", "return to_cent_amount(self.subtotal())"),
+      ("shop/pricing.py", "from .money import to_cents as cents", "from .money import to_cent_amount as cents")]
+
+
+def _edits(*idx):
+    return [("edit_file", {"path": p, "old": o, "new": n}) for i, (p, o, n) in enumerate(_R) if i in idx]
+
+
+CHANGED = ("shop.money.to_cent_amount", "shop.money.format_price", "shop.models.Order.total")
+
 CONTROLS = {
     "graph_to_cents": Control("callers_to_cents", "graph", (
         [("callers", {"symbol": "shop.money.to_cents"})], _fin(*TO_CENTS)), True,
@@ -113,6 +127,23 @@ CONTROLS = {
     "edit_skipped": Control("callers_after_edit", "graph", (
         [("callers", {"symbol": "to_cents"})], _fin(*AFTER)), False,
         note="the right names without the edit: the verdict checks the file too"),
+    "graph_rename": Control("rename_to_cents", "graph", (
+        [("references", {"symbol": "shop.money.to_cents"})], _edits(0, 1, 2, 3, 4), _fin(*CHANGED)), True,
+        note="references gives the definition, both imports and the three calls with their text"),
+    "files_rename": Control("rename_to_cents", "files", (
+        [("grep", {"pattern": r"\bto_cents\b"})], _edits(0, 1, 2, 3, 4), _fin(*CHANGED)), True,
+        note="one grep shows all five lines, the alias import included"),
+    "graph_rename_callers_only": Control("rename_to_cents", "graph", (
+        [("callers", {"symbol": "shop.money.to_cents"})], _edits(0, 1, 3), _fin(*CHANGED)), False,
+        note="callers are not a rename plan: both imports still name to_cents and the tests fail to import"),
+    "files_rename_tests_pass": Control("rename_to_cents", "files", (
+        [("grep", {"pattern": r"\bto_cents\b"})], _edits(0, 1, 2, 4), _fin(*CHANGED[:2])), False,
+        note="misses the call in Order.total: the tests pass, no test calls it, the fresh index has a missing site"),
+    "rename_ambiguous_edit": Control("rename_to_cents", "graph", (
+        [("references", {"symbol": "to_cents"})],
+        [("edit_file", {"path": "shop/models.py", "old": "to_cents", "new": "to_cent_amount"})],
+        _edits(0, 1, 2, 3, 4), _fin(*CHANGED)), True, ("E2",),
+        note="a bare name appears twice in models.py, E2, then one edit per line"),
     "no_answer": Control("callers_to_cents", "graph", (
         [("callers", {"symbol": "to_cents"})],), False, note="never calls finish"),
 }

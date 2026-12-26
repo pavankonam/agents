@@ -21,6 +21,8 @@ HOW = {
              "include only the ones that really call the symbol.",
     "files": "You have file tools: list_files, grep and read_file.",
 }
+CHANGE_HOW = (" references lists every place a symbol's name is written: its definition, imports and calls. "
+              "A call made through an import alias needs only its import changed.")
 EDIT_HOW = " You can change a file with edit_file. Answer about the code as it is after your edits."
 
 
@@ -48,10 +50,10 @@ def run_scenario(client: LLMClient, scenario: Scenario, *, mode: str = "graph", 
                  policy: str | None = None) -> RunResult:
     files = files if files is not None else load_repo()
     graph = graph if graph is not None else build(files)
-    if policy is None and scenario.edit is not None:
+    if policy is None and (scenario.edit is not None or scenario.change is not None):
         policy = "reindex"      # a question that edits needs the edit tool; the default policy is D14
-    bench = Workbench(graph, files, mode, policy)
-    how = HOW[mode] + (EDIT_HOW if policy else "")
+    bench = Workbench(graph, files, mode, policy, change=scenario.change is not None)
+    how = HOW[mode] + (EDIT_HOW if policy else "") + (CHANGE_HOW if "references" in bench.tools else "")
     messages = [{"role": "system", "content": SYSTEM.format(how=how)},
                 {"role": "user", "content": scenario.question}]
     calls = turns = quiet = context = 0
@@ -76,7 +78,7 @@ def run_scenario(client: LLMClient, scenario: Scenario, *, mode: str = "graph", 
             if bench.finished is not None or calls >= max_calls:
                 break
     v = scenario.verdict(graph, bench.finished, bench.files, files)
-    graph_calls = sum(e["tool"] in ("find_symbol", "callers", "callees", "subclasses") for e in bench.log)
+    graph_calls = sum(e["tool"] in ("find_symbol", "callers", "callees", "subclasses", "references") for e in bench.log)
     return RunResult(scenario.name, mode, v["passed"], v, calls, turns, bench.result_tokens, context,
                      [e["rule"] for e in bench.log if e["rule"]], bench.log, graph_calls, policy,
                      bench.reindexed, bench.stale_answers, messages)
@@ -92,6 +94,12 @@ def report_lines(r: RunResult) -> list[str]:
                  f"context tokens {r.context_tokens}, rules {','.join(r.rules) or '-'}")
     lines.append(f"  missing {v['missing'] or '-'}, extra {v['extra'] or '-'}, "
                  f"unknown {[u['name'] for u in v['unknown']] or '-'}")
+    ch = v.get("change")
+    if ch is not None:
+        lines.append(f"  change: tests {'pass' if ch.get('tests_pass') else 'FAIL ' + ch.get('test_error', '')}, "
+                     f"old gone {ch.get('old_gone')}, new defined {ch.get('new_defined')}, "
+                     f"lost callers {ch.get('lost_callers') or '-'}, "
+                     f"new sites {[s['src'] + ' ' + s['kind'] for s in ch.get('new_sites', [])] or '-'}")
     if r.policy:
         lines.append(f"  edited {v['edited']}, reindexed {r.reindexed or '-'}, stale answers {r.stale_answers}")
     lines.append(f"  verdict: {'PASS' if r.passed else 'FAIL'}")

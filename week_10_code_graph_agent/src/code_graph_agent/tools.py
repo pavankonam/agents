@@ -7,7 +7,8 @@ Since day 3 a Workbench made with a stale policy also has `edit_file`, and every
 graph query first checks the files it depends on against the hashes the graph was
 built from (D13): `stale` answers from the old graph without a word, `refuse`
 returns S1 naming the edited files, `reindex` rebuilds them and their importers
-and answers from the new graph (D14).
+and answers from the new graph (D14). A change task (day 4) also gets
+`references`, the places a rename has to touch (D17).
 """
 
 from __future__ import annotations
@@ -43,9 +44,15 @@ EDIT_TOOLS = {
     "edit_file": ("Replace one exact piece of text in a file. old must appear exactly once; the result must "
                   "still be valid Python.", {"path": "string", "old": "string", "new": "string"}),
 }
+CHANGE_TOOLS = {
+    "references": ("Every place the source writes this symbol's name: its definition, each import (with its "
+                   "alias) and each call, with file, line and the line's text. Use it to plan a rename.",
+                   {"symbol": "string"}),
+}
 POLICIES = ("stale", "refuse", "reindex")
 FINISH = {"finish": ("Give the final answer: the fully qualified names (like shop.money.to_cents) that answer "
                      "the question, and one sentence of explanation.", {"answer": "array", "summary": "string"})}
+QUERY_TOOLS = {**GRAPH_TOOLS, **CHANGE_TOOLS}     # answers from the graph, checked for staleness
 MODES = {"graph": {**GRAPH_TOOLS, **FILE_TOOLS, **FINISH}, "files": {**FILE_TOOLS, **FINISH}}
 
 
@@ -132,13 +139,17 @@ def blind_spots(g: Graph, qnames: list[str]) -> tuple[list[dict], list[dict]]:
 class Workbench:
     """Runs tool calls for one mode and keeps the log and costs."""
 
-    def __init__(self, graph: Graph, files: dict[str, str], mode: str = "graph", policy: str | None = None):
+    def __init__(self, graph: Graph, files: dict[str, str], mode: str = "graph", policy: str | None = None,
+                 change: bool = False):
         if mode not in MODES:
             raise ValueError(f"mode must be one of {sorted(MODES)}")
         if policy is not None and policy not in POLICIES:
             raise ValueError(f"policy must be one of {POLICIES}")
         self.graph, self.files, self.mode, self.policy = graph, dict(files), mode, policy
         self.tools = MODES[mode] if policy is None else {**EDIT_TOOLS, **MODES[mode]}
+        if change and mode == "graph":
+            # only a change task gets references, so earlier questions keep their schema cost (D17)
+            self.tools = {**CHANGE_TOOLS, **self.tools}
         self.edits: list[dict] = []
         self.reindexed: list[list[str]] = []     # files rebuilt, one list per reindex
         self.stale_answers = 0                   # graph answers given from a graph older than the files
@@ -159,7 +170,7 @@ class Workbench:
                    "available": sorted(self.tools)}
         else:
             kwargs = {k: v for k, v in args.items() if k in self.tools[name][1]}
-            out = (self._graph_call(name, kwargs) if name in GRAPH_TOOLS and self.policy is not None
+            out = (self._graph_call(name, kwargs) if name in QUERY_TOOLS and self.policy is not None
                    else getattr(self, "_" + name)(**kwargs))
         self.result_tokens += tokens(out)
         self.log.append({"tool": name, "args": args, "rule": out.get("rule"), "tokens": tokens(out)})
@@ -173,7 +184,7 @@ class Workbench:
         (a new symbol may be defined anywhere). find_symbol and callees rest on the files
         of the names they return and the files those import.
         """
-        if name in ("callers", "subclasses") or "error" in out:
+        if name in ("callers", "subclasses", "references") or "error" in out:
             return None
         names = [out.get("name") or out.get("symbol")] + [c["name"] for c in out.get("callees", [])]
         paths = {self.graph.nodes[q].path for q in names if q in self.graph.nodes}
@@ -259,6 +270,42 @@ class Workbench:
                 for u in self.graph.unresolved if u.src == node.qname]
         if mine:
             out["unresolved"] = mine
+        return out
+
+    def _references(self, symbol: str = "") -> dict:
+        """Definition, imports and calls that write the name, each with its line's text (D17)."""
+        node, err = resolve_symbol(self.graph, symbol)
+        if err:
+            return err
+        if node.kind == "module":
+            return {"error": f"{node.qname} is a module; references lists functions, methods and classes",
+                    "rule": "G3"}
+
+        def text(path, line):
+            lines = self.files.get(path, "").splitlines()
+            return lines[line - 1].strip() if 0 < line <= len(lines) else ""
+        imports = [i for i in self.graph.imports if i.target == node.qname]
+        aliased = {i.path: i.local for i in imports if i.alias}
+        calls = []
+        for e in self.graph.into(node.qname, kinds=("calls", "instantiates", "inherits")):
+            c = {"name": e.src, **({"kind": e.kind} if e.kind != "calls" else {}), "at": f"{e.path}:{e.line}", "text": text(e.path, e.line)}
+            if e.path in aliased:
+                c["through_alias"] = aliased[e.path]
+            calls.append(c)
+        out = {"symbol": node.qname, "definition": {"at": f"{node.path}:{node.line}",
+                                                    "text": text(node.path, node.line)},
+               "imports": [{"at": f"{i.path}:{i.line}", "text": text(i.path, i.line),
+                            **({"alias": i.local} if i.alias else {})} for i in imports],
+               "calls": calls}
+        possible, gaps = blind_spots(self.graph, [node.qname])
+        if possible:
+            out["possible"] = possible
+        if gaps:
+            out["gaps"] = gaps
+        out["note"] = ("A call made through an alias writes the alias, not the name: changing its import is "
+                       "enough. Calls through a module (m.name) write the name and are listed with the calls."
+                       + (" possible and gaps are sites the graph could not type; read them." if possible or gaps
+                          else ""))
         return out
 
     def _subclasses(self, symbol: str = "") -> dict:
