@@ -127,6 +127,25 @@ def module_name(path: str) -> str:
     return ".".join(parts)
 
 
+def enclosing(src: str, path: str, line: int) -> str | None:
+    """The innermost function, method or class whose body holds this line (day 5)."""
+    try:
+        tree = ast.parse(src)
+    except SyntaxError:
+        return None
+    best = None
+
+    def visit(body, prefix):
+        nonlocal best
+        for st in body:
+            if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                if st.lineno <= line <= (st.end_lineno or st.lineno):
+                    best = prefix + [st.name]
+                    visit(st.body, prefix + [st.name])
+    visit(tree.body, [])
+    return ".".join([module_name(path)] + best) if best else None
+
+
 def _package(path: str) -> str:
     mod = module_name(path)
     return mod if path.endswith("__init__.py") else mod.rpartition(".")[0]

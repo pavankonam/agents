@@ -10,6 +10,7 @@ from .index import build, dangling, load_repo, reindex, stale_files
 from .llm import DEFAULT_MODEL, OllamaClient, check_ollama
 from .scenario import PROBE_EDITS, SCENARIOS
 from .scripted import CONTROLS, check_control, run_control
+from .sim import ADOPTION_SCENARIOS, SETUPS, run_adoption
 from .tools import CHANGE_TOOLS, GRAPH_TOOLS, FILE_TOOLS, MODES, POLICIES, Workbench
 
 
@@ -23,11 +24,13 @@ def main(argv=None) -> int:
     q.add_argument("--depth", type=int, default=1)
     sub.add_parser("controls", help="run every scripted control, no Ollama")
     sub.add_parser("stale", help="apply the edit of callers_after_edit and ask callers to_cents under each policy")
+    sub.add_parser("adoption", help="the grep-first agent on four questions: files, graph without and with hints")
     r = sub.add_parser("run", help="ask a local model one question, or run one control")
     r.add_argument("--scenario", choices=sorted(SCENARIOS), default="callers_to_cents")
     r.add_argument("--mode", choices=sorted(MODES), default="graph")
     r.add_argument("--model", default=DEFAULT_MODEL)
     r.add_argument("--policy", choices=POLICIES, help="stale graph policy (default reindex for a question with an edit)")
+    r.add_argument("--hints", action="store_true", help="add a graph hint to grep results that name a symbol")
     r.add_argument("--control", choices=sorted(CONTROLS), help="replay a scripted control instead")
     r.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
@@ -56,10 +59,12 @@ def main(argv=None) -> int:
             diffs = check_control(name, res)
             bad += bool(diffs)
             print(f"{'ok ' if not diffs else 'BAD'} {name:<26} {c.mode:<5} {'PASS' if res.passed else 'FAIL'} "
-                  f"calls {res.calls:>2} context {res.context_tokens:>5}  {'; '.join(diffs) or c.note}")
+                  f"{res.rubric['label']:<8} calls {res.calls:>2} context {res.context_tokens:>5}  {'; '.join(diffs) or c.note}")
         return 1 if bad else 0
     if a.cmd == "stale":
         return _stale()
+    if a.cmd == "adoption":
+        return _adoption()
     if a.control:
         res = run_control(a.control)
     else:
@@ -67,9 +72,22 @@ def main(argv=None) -> int:
         if not ok:
             print(msg)
             return 4
-        res = run_scenario(OllamaClient(a.model), SCENARIOS[a.scenario], mode=a.mode, policy=a.policy)
+        res = run_scenario(OllamaClient(a.model), SCENARIOS[a.scenario], mode=a.mode, policy=a.policy,
+                           hints=a.hints)
     print(json.dumps(report_json(res), indent=2) if a.json else "\n".join(report_lines(res)))
     return 0 if res.passed else 1
+
+
+def _adoption() -> int:
+    """The grep-first agent (D20) per question and setup, with its rubric label (D21)."""
+    print(f"{'scenario':<18} {'setup':<18} {'took':<6} {'verdict':<7} {'label':<9} calls context unused")
+    for name in ADOPTION_SCENARIOS:
+        for setup in SETUPS:
+            r, took = run_adoption(name, setup)
+            rb = r.rubric
+            print(f"{name:<18} {setup:<18} {took:<6} {'PASS' if r.passed else 'FAIL':<7} {rb['label']:<9} "
+                  f"{r.calls:>5} {r.context_tokens:>7} {rb['unused_tokens']:>4}/{rb['result_tokens']}")
+    return 0
 
 
 def _stale() -> int:

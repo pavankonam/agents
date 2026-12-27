@@ -1,7 +1,7 @@
 """Quiz the agent through Ollama: answer questions about the fixture repository.
 
     python3 quiz/quiz_model.py --fake               # scripted runs, no Ollama
-    python3 quiz/quiz_model.py [--model M] [--record PATH]
+    python3 quiz/quiz_model.py [--model M] [--record PATH] [--hints]
 
 --fake runs every scripted control (each must end exactly as it declares) and
 then checks the graph against the hand written answers. Live mode asks the model
@@ -24,6 +24,7 @@ from code_graph_agent.index import build, dangling, load_repo, reindex, stale_fi
 from code_graph_agent.llm import DEFAULT_MODEL, OllamaClient, check_ollama  # noqa: E402
 from code_graph_agent.scenario import PROBE_EDITS, SCENARIOS  # noqa: E402
 from code_graph_agent.scripted import CONTROLS, check_control, run_control  # noqa: E402
+from code_graph_agent.sim import ADOPTION_SCENARIOS, run_adoption  # noqa: E402
 from code_graph_agent.tools import Workbench  # noqa: E402
 
 
@@ -76,6 +77,36 @@ def fake_checks() -> list[bool]:
                     f"{st['builtin_receiver_calls']} calls on built in values dropped"))
     out += stale_checks(runs)
     out += change_checks(runs)
+    out += adoption_checks(runs)
+    return out
+
+
+def adoption_checks(runs) -> list[bool]:
+    """Day 5: the grep-first agent, host hints and the rubric (D20, D21)."""
+    out = []
+    t = {(n, s): run_adoption(n, s)[0] for n in ADOPTION_SCENARIOS
+         for s in ("files", "graph_no_hint", "graph_hint_ignored", "graph_hint")}
+    out.append(_say(all(t[n, s].graph_calls == 0 for n in ADOPTION_SCENARIOS
+                        for s in ("files", "graph_no_hint", "graph_hint_ignored")),
+                    "the grep-first agent never calls a graph tool unless it follows a hint"))
+    out.append(_say(not t["callers_to_cents", "graph_no_hint"].passed and t["callers_to_cents", "graph_hint"].passed
+                    and t["callers_to_cents", "graph_hint"].rubric["label"] == "CLEAN",
+                    "without the hint it misses the alias call (WRONG); with it, grep then callers is CLEAN"))
+    out.append(_say(all(t[n, "graph_hint"].passed for n in ADOPTION_SCENARIOS),
+                    "with hints followed, all four questions pass"))
+    cheaper = {n for n in ADOPTION_SCENARIOS if t[n, "graph_hint"].context_tokens < t[n, "files"].context_tokens}
+    out.append(_say(cheaper == {"callers_to_cents", "impact_connect"},
+                    "the hint is cheaper than files on to_cents and connect, dearer on subclasses and subtotal"))
+    out.append(_say([t["subclasses_order", "graph_hint_ignored"].rubric["label"],
+                     t["impact_connect", "graph_hint_ignored"].rubric["label"]] == ["WASTEFUL", "WASTEFUL"],
+                    "an ignored hint is counted as unused: two right runs become WASTEFUL"))
+    labels = {r.rubric["label"] for r in runs.values()}
+    out.append(_say(labels == {"WRONG", "ERRORS", "WASTEFUL", "CLEAN"}
+                    and runs["graph_edit_refuse"].rubric["label"] == "CLEAN",
+                    "the controls cover every label, and S1 is the host's refusal, not an agent error"))
+    for n in ADOPTION_SCENARIOS:
+        print(f"INFO adoption {n}: " + ", ".join(f"{s} {t[n, s].rubric['label']} {t[n, s].context_tokens}"
+                                              for s in ("files", "graph_no_hint", "graph_hint_ignored", "graph_hint")))
     return out
 
 
@@ -135,15 +166,16 @@ def stale_checks(runs) -> list[bool]:
     return out
 
 
-def live(model: str, record: str | None) -> list[bool]:
+def live(model: str, record: str | None, hints: bool = False) -> list[bool]:
     out = []
     for sc in SCENARIOS.values():
         for mode in ("graph", "files"):
-            r = run_scenario(OllamaClient(model=model), sc, mode=mode)    # an edit question uses reindex
+            r = run_scenario(OllamaClient(model=model), sc, mode=mode, hints=hints)    # an edit question uses reindex
             print("\n".join(report_lines(r)))
             if record:
                 with open(record, "a", encoding="utf-8") as fh:
                     fh.write(json.dumps({"model": model, **report_json(r)}, sort_keys=True) + "\n")
+            print(f"INFO {sc.name} {mode}: rubric {r.rubric['label']}, {r.graph_calls} graph calls")
             if mode == "graph":
                 out.append(_say(r.passed, f"{sc.name} with graph tools"))
             else:
@@ -156,6 +188,7 @@ def main(argv=None) -> int:
     ap.add_argument("--fake", action="store_true")
     ap.add_argument("--model", default=DEFAULT_MODEL)
     ap.add_argument("--record")
+    ap.add_argument("--hints", action="store_true", help="add graph hints to grep results (day 5)")
     a = ap.parse_args(argv)
     if a.fake:
         res = fake_checks()
@@ -164,7 +197,7 @@ def main(argv=None) -> int:
         if not ok:
             print(msg)
             return 4
-        res = live(a.model, a.record)
+        res = live(a.model, a.record, a.hints)
     print(f"{sum(res)}/{len(res)} passed")
     return 0 if all(res) else 1
 

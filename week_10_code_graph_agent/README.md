@@ -1,10 +1,10 @@
 # Code Graph Agent (week 10)
 
-An agent that answers questions about a Python repository (who calls this, what is affected if it changes, what inherits from it) through a code graph built with `ast`, compared with the same agent using only `grep` and `read_file`. The graph follows imports under other names, `self` and `super()`, and types values where the source states it (constructor calls, annotations, literals). Every call it still cannot type is reported with a reason, as a possible caller or as a dynamic dispatch gap, instead of guessed. Since day 3 the agent can edit files, and a graph older than the files it rests on is never trusted silently: it is refused or rebuilt. Since day 4 it can be asked for a rename, judged on the repository: the fixture's tests and a fresh index must both be clean. Answers to questions are checked against names written by hand.
+An agent that answers questions about a Python repository (who calls this, what is affected if it changes, what inherits from it) through a code graph built with `ast`, compared with the same agent using only `grep` and `read_file`. The graph follows imports under other names, `self` and `super()`, and types values where the source states it (constructor calls, annotations, literals). Every call it still cannot type is reported with a reason, as a possible caller or as a dynamic dispatch gap, instead of guessed. Since day 3 the agent can edit files, and a graph older than the files it rests on is never trusted silently: it is refused or rebuilt. Since day 4 it can be asked for a rename, judged on the repository: the fixture's tests and a fresh index must both be clean. Since day 5 a grep-first agent shows what happens when the graph tools are there and not used, the host can add a hint to a grep that names a known symbol, and every run gets a label from WRONG to CLEAN with the results it never used. Answers to questions are checked against names written by hand.
 
 Prompted by Google's SpannerCG release (2026-12-19), which claims up to 50 percent fewer tokens and 65 percent fewer tool calls for coding agents, and the CodeCompass study (arXiv 2602.20048).
 
-Status: day 4 of 7. See [PRD.md](PRD.md) for the plan, [decision.md](decision.md) for the reasoning and [flow.md](flow.md) for the diagram.
+Status: day 5 of 7. See [PRD.md](PRD.md) for the plan, [decision.md](decision.md) for the reasoning and [flow.md](flow.md) for the diagram.
 
 ## Run it
 
@@ -16,13 +16,15 @@ python3 -m code_graph_agent index                       # what the graph holds, 
 python3 -m code_graph_agent query callers connect --depth 3
 python3 -m code_graph_agent query callers Store.get        # an edge, a possible caller and a gap
 python3 -m code_graph_agent query references to_cents  # what a rename has to touch
-python3 -m code_graph_agent controls                    # 28 scripted runs, no Ollama
+python3 -m code_graph_agent controls                    # 29 scripted runs with their rubric labels, no Ollama
+python3 -m code_graph_agent adoption                    # the grep-first agent: files, graph, hints ignored, hints followed
 python3 -m code_graph_agent stale                       # the three policies after an edit, and partial rebuilds
 ollama pull qwen3:4b
 python3 -m code_graph_agent run --scenario impact_connect --mode graph
 python3 -m code_graph_agent run --scenario impact_connect --mode files
 python3 -m code_graph_agent run --scenario callers_after_edit --policy reindex
 python3 -m code_graph_agent run --scenario rename_to_cents --mode graph
+python3 -m code_graph_agent run --scenario callers_to_cents --mode graph --hints
 cd .. && python3 -m pytest -q && python3 quiz/quiz_model.py --fake
 ```
 
@@ -69,6 +71,21 @@ Rebuilding only the edited file is not enough. Renaming `to_cents` and rebuildin
 
 The two checks cover each other: renaming `Order.subtotal` in `models.py` only leaves the index unchanged, since `order.subtotal()` in `apply_discount` was never an edge, and the tests fail with `AttributeError`.
 
+## Adoption and the rubric
+
+CodeCompass saw agents skip the graph tool and search text. `sim.py` writes that habit as code: grep for the name first, read what matched, name the functions around the matching lines, grep again for levels. It follows a hint only when it gets one and is told to. With `--hints` (or `hints=True`) a grep whose pattern writes a symbol the graph knows also returns the symbol, the graph tool to try, what text search may miss, and the call lines the graph lists only as possible.
+
+Every run gets a label. WRONG: the verdict failed. ERRORS: right after a rule the agent could have avoided (S1 is the host's, so it does not count). WASTEFUL: right, with more than 25 percent of result tokens never used by a later call or the answer. CLEAN: the rest. An ignored hint counts as unused.
+
+| Question | Files | Graph tools, no hint | Hint ignored | Hint followed |
+| --- | --- | --- | --- | --- |
+| callers_to_cents | WRONG 2243 | WRONG 3838 | WRONG 4166 | CLEAN 2142 |
+| impact_connect | CLEAN 6478 | CLEAN 9349 | WASTEFUL 10472 | CLEAN 2180 |
+| subclasses_order | CLEAN 1111 | CLEAN 2387 | WASTEFUL 2867 | CLEAN 1966 |
+| callers_subtotal | CLEAN 1515 | CLEAN 2791 | CLEAN 3043 | CLEAN 3071 |
+
+Numbers are context tokens. Graph tools that are never called cost only schemas. The grep-first agent misses the call through `cents` though it read `pricing.py`, where the only matching line is the import. Followed, the hint fixes that and is cheaper where text hides the answer (an alias, levels of callers), dearer where one grep already shows it.
+
 ## Rules
 
 | Rule | Meaning |
@@ -82,7 +99,7 @@ The two checks cover each other: renaming `Order.subtotal` in `models.py` only l
 | E1, E2, E3 | `edit_file`: old text not found, found more than once, or the edit leaves invalid Python |
 | A1 | A name in the answer matches nothing, or several things |
 
-## Results (scripted controls, day 4)
+## Results (scripted controls, days 1 to 4; unchanged on day 5)
 
 | Question | Graph calls | Graph context tokens | Files calls | Files context tokens |
 | --- | --- | --- | --- | --- |

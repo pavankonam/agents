@@ -47,10 +47,17 @@ flowchart TD
     RF --> A
     A -->|finish on a change task| CV{repository verdict, D18<br/>fixture tests in a scratch folder<br/>fresh index: old name gone, new defined,<br/>no lost caller, no new unresolved site}
     CV --> P2[PASS only if all hold; the names given are reported]
+    F -->|grep pattern names a known symbol, hints on, D20| HI[hint: symbol, tools to try,<br/>what text search misses,<br/>lines the graph lists only as possible]
+    HI --> A
+    P --> RB{rubric, D21}
+    P2 --> RB
+    RB --> L[WRONG, ERRORS, WASTEFUL or CLEAN<br/>with each result never used and an ignored hint]
 ```
 
 The index is built once per run from the files. Names are resolved only through what the source states, so `cents(...)` in `pricing.py` is an edge to `shop.money.to_cents`, and since day 2 `store.put(...)` is an edge too, because `store = db.connect()` and `connect() -> Store`. What the source does not type is kept: `order.subtotal()` on an unannotated parameter is a possible caller of `Order.subtotal` with its reason, and `FORMATS[kind](...)` is a gap that may reach `format_price`. Neither is followed as an edge; the model is told to read the site. The model sees the same errors and notes a person would. The verdict never asks the graph: it compares the answer with names written by hand.
 
 Since day 3 the model can edit files. The graph keeps the hash of every file it was built from, and each graph query first checks the files its answer rests on: any file for `callers`, `subclasses` and errors, the returned names' files and their imports for `find_symbol` and `callees`. With the `stale` policy the old answer comes back silently (after the edit to `pricing.py` it still says `apply_discount` calls `to_cents`), `refuse` returns S1 and the model reads the files, `reindex` rebuilds `pricing.py` and `orders.py`, which imports it, and answers from the new text. Rebuilding only the edited file is shown to miss a rename and a removed annotation, which is why the importers are rebuilt too.
+
+Since day 5 a run can be graded and the host can nudge. With hints on, a grep whose pattern writes a symbol the graph knows comes back with a hint: the symbol, the graph tool to try, and what the text search may miss (the `cents` alias, `GiftOrder` through `RushOrder`). The grep-first agent in `sim.py` is a fixed habit written as code: it always greps first, reads what matched, and follows a hint only if it is given one and told to. Every run then gets a label: WRONG if the verdict failed, ERRORS if right after an avoidable rule, WASTEFUL if more than a quarter of its result tokens were never used later, CLEAN otherwise.
 
 Since day 4 the agent can be asked for a change. For a rename it gets `references`, which lists the definition, every import (an alias is marked) and every call with the text of its line, so each line can go straight into `edit_file`. A call made through an alias, `cents(...)` in `pricing.py`, keeps its text; only the import changes. The verdict does not read the answer: it runs the fixture's tests on the edited files and builds a fresh index, and passes only if both are clean. Each catches what the other misses: no test calls `Order.total`, so a missed call there passes the tests and shows up as a `missing` site, while a method renamed behind an untyped receiver leaves the index unchanged and fails the tests.

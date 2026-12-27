@@ -25,6 +25,7 @@ class Control:
     turns: tuple
     passed: bool
     rules: tuple = ()
+    label: str = ""                # rubric label it must get, checked when declared (D21)
     note: str = ""
     policy: str | None = None      # stale graph policy for scenarios with an edit (D14)
 
@@ -144,6 +145,10 @@ CONTROLS = {
         [("edit_file", {"path": "shop/models.py", "old": "to_cents", "new": "to_cent_amount"})],
         _edits(0, 1, 2, 3, 4), _fin(*CHANGED)), True, ("E2",),
         note="a bare name appears twice in models.py, E2, then one edit per line"),
+    "files_order_wander": Control("subclasses_order", "files", (
+        [("list_files", {})], [("read_file", {"path": "shop/db.py"})], [("read_file", {"path": "shop/api.py"})],
+        [("grep", {"pattern": r"^class "})], _fin(*ORDER)), True,
+        note="right, but two files read and never used: the rubric calls it WASTEFUL (D21)", label="WASTEFUL"),
     "no_answer": Control("callers_to_cents", "graph", (
         [("callers", {"symbol": "to_cents"})],), False, note="never calls finish"),
 }
@@ -161,4 +166,6 @@ def check_control(name: str, r: RunResult) -> list[str]:
         diffs.append(f"passed {r.passed}, declared {c.passed}")
     if tuple(r.rules) != c.rules:
         diffs.append(f"rules {r.rules}, declared {list(c.rules)}")
+    if c.label and r.rubric.get("label") != c.label:
+        diffs.append(f"label {r.rubric.get('label')}, declared {c.label}")
     return diffs

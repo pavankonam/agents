@@ -51,3 +51,17 @@ def test_fixture_repository_passes_its_own_test():
             "a(); b()")
     res = subprocess.run([sys.executable, "-B", "-c", code], cwd=FIXTURE, capture_output=True, text=True)
     assert res.returncode == 0, res.stderr
+
+
+def test_adoption(capsys):
+    assert main(["adoption"]) == 0
+    rows = [l.split() for l in capsys.readouterr().out.splitlines()[1:]]
+    assert len(rows) == 16
+    assert ["callers_to_cents", "graph_hint", "graph", "PASS", "CLEAN"] == rows[3][:5]
+    assert ["callers_to_cents", "files", "files", "FAIL", "WRONG"] == rows[0][:5]
+
+
+def test_controls_print_labels(capsys):
+    assert main(["controls"]) == 0
+    out = capsys.readouterr().out
+    assert "files_order_wander" in out and "WASTEFUL" in out and out.count("\nok ") + out.startswith("ok ") == 29

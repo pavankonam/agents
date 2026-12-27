@@ -8,7 +8,9 @@ graph query first checks the files it depends on against the hashes the graph wa
 built from (D13): `stale` answers from the old graph without a word, `refuse`
 returns S1 naming the edited files, `reindex` rebuilds them and their importers
 and answers from the new graph (D14). A change task (day 4) also gets
-`references`, the places a rename has to touch (D17).
+`references`, the places a rename has to touch (D17). Since day 5 a Workbench made
+with `hints=True` adds a `hint` to a grep result whose pattern names a symbol the
+graph knows, with the graph tool to try and what the text search may miss (D20).
 """
 
 from __future__ import annotations
@@ -23,6 +25,7 @@ from .index import Graph, Node, reindex, stale_files
 
 MAX_DEPTH = 5
 MAX_GREP = 40
+MAX_HINTS = 4
 
 GRAPH_TOOLS = {
     "find_symbol": ("Find where a function, method, class or module is defined. Accepts a full or partial "
@@ -140,7 +143,7 @@ class Workbench:
     """Runs tool calls for one mode and keeps the log and costs."""
 
     def __init__(self, graph: Graph, files: dict[str, str], mode: str = "graph", policy: str | None = None,
-                 change: bool = False):
+                 change: bool = False, hints: bool = False):
         if mode not in MODES:
             raise ValueError(f"mode must be one of {sorted(MODES)}")
         if policy is not None and policy not in POLICIES:
@@ -150,6 +153,8 @@ class Workbench:
         if change and mode == "graph":
             # only a change task gets references, so earlier questions keep their schema cost (D17)
             self.tools = {**CHANGE_TOOLS, **self.tools}
+        self.hints = hints and mode == "graph"   # a hint names graph tools, so files mode never gets one
+        self.hinted = 0                           # grep results that carried a hint
         self.edits: list[dict] = []
         self.reindexed: list[list[str]] = []     # files rebuilt, one list per reindex
         self.stale_answers = 0                   # graph answers given from a graph older than the files
@@ -339,6 +344,51 @@ class Workbench:
         out = {"matches": lines[:MAX_GREP]}
         if len(lines) > MAX_GREP:
             out["truncated"] = len(lines) - MAX_GREP
+        hint = self.symbol_hint(str(pattern)) if self.hints else None
+        if hint:
+            out["hint"] = hint
+            self.hinted += 1
+        return out
+
+    def symbol_hint(self, pattern: str) -> dict | None:
+        """Symbols a grep pattern names, with the graph tool to try and what text search misses (D20).
+
+        Words are read from the pattern after dropping escapes such as \\b and \\w, and a word
+        matches a symbol by its last part (`to_cents`) or its full name. Modules are left out:
+        a module name is a path, and grep finds paths well.
+        """
+        words = re.findall(r"[A-Za-z_][A-Za-z0-9_]*", re.sub(r"\\[A-Za-z]", " ", pattern))
+        found: list[str] = []
+        for w in dict.fromkeys(words):
+            found += [q for q, n in sorted(self.graph.nodes.items())
+                      if n.kind != "module" and (q == w or q.rsplit(".", 1)[-1] == w) and q not in found]
+        if not found:
+            return None
+        symbols = []
+        for q in found[:MAX_HINTS]:
+            node = self.graph.nodes[q]
+            try_ = (["subclasses", "callers"] if node.kind == "class" else ["callers"])
+            if "references" in self.tools:
+                try_.append("references")
+            misses = [f"{i.path} imports it as {i.local}" for i in self.graph.imports if i.target == q and i.alias]
+            if node.kind == "class":
+                direct = {e.src for e in self.graph.into(q, kinds=("inherits",))}
+                deep = set(self._subclasses(q).get("subclasses", [])) - direct
+                misses += [f"{c} inherits it through another class" for c in sorted(deep)]
+            # the other way round: grep sees these call lines, the graph only lists them as possible
+            blind = []
+            if node.kind == "method":
+                short = q.rsplit(".", 1)[-1]
+                blind = [f"{u.path}:{u.line} {u.text}" for u in self.graph.unresolved
+                         if u.kind == "untyped" and u.name == short]
+            symbols.append({"name": q, "kind": node.kind, "at": f"{node.path}:{node.line}", "try": try_,
+                            **({"text_search_misses": misses} if misses else {}),
+                            **({"graph_lists_as_possible": blind} if blind else {})})
+        out = {"symbols": symbols,
+               "note": "grep matches text. The code graph knows these symbols; the tools in try answer from "
+                       "the parsed source, imports and aliases included."}
+        if len(found) > MAX_HINTS:
+            out["more"] = len(found) - MAX_HINTS
         return out
 
     def _read_file(self, path: str = "") -> dict:

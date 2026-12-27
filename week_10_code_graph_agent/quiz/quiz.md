@@ -81,3 +81,23 @@ Answer (from memory): No. `order.subtotal()` in `apply_discount` is untyped befo
 Verified: `test_rename_of_a_method_keeps_callers_through_self`; running the check prints `tests_pass False`, `AttributeError: 'Order' object has no attribute 'subtotal'`, `lost_callers []`, `new_sites []`, `leftover_text ['shop/pricing.py:10: ...']`; `query references Order.subtotal` lists the possible caller. **PASS**
 
 Day 4 result: 4/4 PASS.
+
+## Day 5 (2026-12-27)
+
+**Q17. The grep-first agent reads `pricing.py` on `callers_to_cents`. Why does it still miss `apply_discount`?**
+Answer (from memory): It names only the functions around matching lines that are not a def, class or import line. In `pricing.py` the only line matching `\bto_cents\b` is `from .money import to_cents as cents`, an import, so the call `cents(...)` in `apply_discount` is never named. The read of `pricing.py` (call 4, 77 tokens) is the one result of the run the rubric marks unused.
+Verified: the grep result has 5 matches and the `pricing.py` one is `shop/pricing.py:3: from .money import to_cents as cents`; `rubric['unused']` is `[{'call': 4, 'tool': 'read_file', 'tokens': 77, ...}]`; `test_grep_first_misses_the_alias_and_the_hint_fixes_it`. **PASS**
+
+**Q18. When does a grep hint count as used?**
+Answer (from memory): Only when a later call uses one of the tools in its `try` list on one of its symbols. Names in the final answer do not count for the hint, because the hint names the asked symbol and a right answer would always make it look used. The matches of the same grep are graded separately with the normal rule.
+Verified: `grade` in `rubric.py` pops `hint` from grep results, sets `took` from later calls whose tool is in `s["try"]` and whose resolved symbol is `s["name"]`, and grades the rest with `leads`; `test_ignored_hint_is_counted_as_unused` has `grep hint` first among the unused results of `subclasses_order` with hints ignored. **PASS**
+
+**Q19. Followed, on which questions is the hint cheaper than files only, and why not on the others?**
+Answer: Cheaper on `callers_to_cents` (2142 vs 2243 context tokens) and `impact_connect` (2180 vs 6478). Dearer on `subclasses_order` (1966 vs 1111) and `callers_subtotal` (3071 vs 1515): there the first grep already shows every answer line, so the graph call is extra, graph mode sends more schemas on every turn, and on `subtotal` the possible caller is read too.
+Verified: `adoption` prints these numbers; `test_hint_is_cheaper_on_two_questions_and_dearer_on_two`; the `callers_subtotal` hint run is `grep, callers, read_file, finish`. **PASS**
+
+**Q20. What label does `graph_edit_refuse` get, and why is S1 not an error?**
+Answer (from memory): CLEAN, with 50 unused result tokens in the reason. S1 is the host refusing to answer from a stale graph; the agent did nothing wrong and falls back to the files, so S1 is in `HOST_RULES`. The refused `callers` result is the unused one, 50 of 336 tokens, under the 25 percent line.
+Verified: `run_control('graph_edit_refuse').rubric['reason']` is `right with no error, 50 result tokens unused`; `HOST_RULES = ("S1",)`; `test_rubric_labels_on_controls`. **PASS**
+
+Day 5 result: 4/4 PASS.
