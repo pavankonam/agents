@@ -5,7 +5,8 @@
 
 --fake runs every scripted control (each must end exactly as it declares) and
 then checks the graph against the hand written answers and, since day 6, runs
-the eval over seeded repositories. Live mode asks the model
+the eval over seeded repositories; since day 7 it rebuilds the results from the
+recorded rows and reruns them. Live mode asks the model
 every question with graph tools (graded) and with file tools only (reported).
 
 Exit codes: 0 all pass, 1 some failed, 4 Ollama not ready.
@@ -80,6 +81,31 @@ def fake_checks() -> list[bool]:
     out += change_checks(runs)
     out += adoption_checks(runs)
     out += seeded_checks()
+    out += report_checks()
+    return out
+
+
+def report_checks() -> list[bool]:
+    """Day 7: the results rebuilt from recorded rows and rerun (D28 to D30)."""
+    from code_graph_agent import report as rep
+    from code_graph_agent.cli import ROWS
+    loaded = rep.load([str(ROWS)])
+    checked = rep.check(loaded)
+    out = [_say(checked == (540, []), f"{checked[0]} recorded rows rerun from their seeds with {len(checked[1])} differences")]
+    results = ROWS.parent / "RESULTS.md"
+    out.append(_say(results.read_text(encoding="utf-8") == rep.report_markdown(loaded, checked),
+                    "results/RESULTS.md is exactly the checked report"))
+    d = rep.distinct(loaded.rows)
+    h = rep.headline(d)
+    out.append(_say(len(d) == 405 and (h["graph"]["passed"], h["files"]["passed"]) == (65, 52),
+                    "counted once per repository: graph first 65 of 81, files 52 of 81"))
+    p = rep.paired(d, "graph", "files")
+    out.append(_say((p["questions"], p["cheaper"]) == (52, 49),
+                    f"where both are right the graph is cheaper on 49 of 52 ({p['graph']} vs {p['files']} tokens)"))
+    rows = [dict(r) for r in loaded.rows]
+    rows[0]["context_tokens"] += 1
+    t = rep.Loaded(rows=rows)
+    out.append(_say(len(rep.check(t)[1]) == 1, "one changed token count in one row is found by the check"))
     return out
 
 

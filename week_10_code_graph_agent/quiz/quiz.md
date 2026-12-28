@@ -121,3 +121,23 @@ Answer (from memory): Untyped share raises the graph's cost (about 1270 to 2380 
 Verified: `seeded` rows `untyped_share` graph 1268, 1588, 2376 and `modules` files 2608, 3100, 3285, graph 1607, 1588, 1591; `test_size_costs_files_and_untyped_receivers_cost_the_graph`. **PASS**
 
 Day 6 result: 4/4 PASS.
+
+## Day 7 (2026-12-28)
+
+**Q25. Why does the report's headline say 81 questions per setup when `seeded` writes 108 per setup?**
+Answer (from memory): The grid varies one factor at a time around the base shape, so the base (8 modules, alias 0.3, depth 2, untyped 0.3) appears under each of the four factors: 12 grid points but only 9 distinct shapes, times 3 seeds is 27 repositories, times 3 questions is 81. `distinct` keys a run by seed, shape, kind and setup, so the base is counted once.
+Verified: `report.distinct` uses `(r["seed"], shape_of(r), r["kind"], r["setup"])`; `report` prints `405 distinct runs` (81 by 5 setups); `test_headline_counts_each_repository_once` asserts `len(d) == 27 * 3 * 5`. **PASS**
+
+**Q26. What does `report --check` compare, and what does it do with a file that is cut short?**
+Answer (from memory): For every row it rebuilds the shape from factor and value around the base and refuses a row whose recorded shape differs, regenerates the repository from the seed, compares the generator counts (files, lines, aliased direct, aliased all, untyped) and the wording template, then reruns the setup and compares every run field. Grid points with no row give one difference, "N of 540 grid runs have no row". Exit 1 on any difference.
+Verified: `check` compares `FACT_KEYS`, `template` and `RUN_KEYS` and builds `want` from `grid()`, `SEEDS`, `KINDS`, `SETUPS`; `test_a_tampered_row_is_found` gets 3 differences for 3 changes; `test_a_short_file_is_not_complete` gets `["5 of 540 grid runs have no row"]`; `test_cli_report` gets exit 1. **PASS**
+
+**Q27. Counting each repository once, how often is the graph first agent right where files are wrong, and the reverse?**
+Answer (from memory): 13 questions graph right and files wrong, all in repositories with a direct caller that imports the leaf under an alias; 0 the other way.
+Verified: `test_graph_is_never_wrong_where_files_are_right_and_dearer_only_on_untyped_methods` asserts no files only pass and 13 graph only passes; a breakdown gives 10 direct and 3 impact, every one with `aliased_direct > 0`. **PASS**
+
+**Q28. On questions both answer right, where is the graph dearer than files?**
+Answer (from memory): On 3 of 52, all method questions at untyped share 0.7, because the graph first agent reads the file of every possible caller while grep already shows those call lines. Overall it is 1860 against 3158 mean context tokens on the 52.
+Verified: `paired(d, "graph", "files")` gives 52 questions, cheaper on 49, 1860 vs 3158; the 3 dearer rows are seeds 1 to 3 at `untyped_share=0.7`, kind `method` (4495 vs 3721, 4596 vs 2941, 4745 vs 3139). **PASS**
+
+Day 7 result: 4/4 PASS.

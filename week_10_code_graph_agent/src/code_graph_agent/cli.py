@@ -1,9 +1,11 @@
-"""Command line. Exit codes: 0 pass, 1 fail, 2 usage error, 4 Ollama not ready."""
+"""Command line. Exit codes: 0 pass, 1 fail (for report: the check found a difference), 2 usage error, 4 Ollama not ready."""
 
 from __future__ import annotations
 
 import argparse
 import json
+import sys
+from pathlib import Path
 
 from .agent import report_json, report_lines, run_scenario
 from .index import build, dangling, load_repo, reindex, stale_files
@@ -28,6 +30,11 @@ def main(argv=None) -> int:
     sd = sub.add_parser("seeded", help="files, graph and both over seeded repositories, by shape, no Ollama")
     sd.add_argument("--out", help="write every row as a JSON line to this file")
     sd.add_argument("--show", type=int, metavar="SEED", help="print the base shape repository of this seed")
+    rp = sub.add_parser("report", help="rebuild the seeded results from recorded rows, no Ollama")
+    rp.add_argument("paths", nargs="*", default=[str(ROWS)], help="files written by seeded --out (default: the recorded rows)")
+    rp.add_argument("--check", action="store_true", help="rerun every row from its seed and compare field by field")
+    rp.add_argument("--format", choices=("text", "markdown", "json"), default="text")
+    rp.add_argument("--out", metavar="PATH", help="write the report here instead of printing it")
     r = sub.add_parser("run", help="ask a local model one question, or run one control")
     r.add_argument("--scenario", choices=sorted(SCENARIOS), default="callers_to_cents")
     r.add_argument("--mode", choices=sorted(MODES), default="graph")
@@ -70,6 +77,8 @@ def main(argv=None) -> int:
         return _adoption()
     if a.cmd == "seeded":
         return _seeded(a.out, a.show)
+    if a.cmd == "report":
+        return _report(a.paths, a.check, a.format, a.out)
     if a.control:
         res = run_control(a.control)
     else:
@@ -81,6 +90,38 @@ def main(argv=None) -> int:
                            hints=a.hints)
     print(json.dumps(report_json(res), indent=2) if a.json else "\n".join(report_lines(res)))
     return 0 if res.passed else 1
+
+
+ROWS = Path(__file__).resolve().parents[2] / "results" / "seeded_rows.jsonl"
+
+
+def _report(paths: list[str], do_check: bool, fmt: str, out: str | None) -> int:
+    """Tables from recorded rows (D28); with --check every row is rerun (D29)."""
+    from . import report as rep
+    try:
+        loaded = rep.load(paths)
+    except rep.ReportError as e:
+        print(f"report: {e}", file=sys.stderr)
+        return 2
+    if not loaded.rows:
+        print("report: no rows in " + ", ".join(paths), file=sys.stderr)
+        return 2
+    checked = rep.check(loaded) if do_check else None
+    text = (json.dumps(rep.report_json(loaded), indent=2, sort_keys=True) + "\n" if fmt == "json"
+            else rep.report_markdown(loaded, checked) if fmt == "markdown"
+            else "\n".join(rep.report_lines(loaded)) + "\n")
+    if out:
+        Path(out).parent.mkdir(parents=True, exist_ok=True)
+        Path(out).write_text(text, encoding="utf-8")
+    else:
+        print(text, end="")
+    if checked is not None:
+        n, diffs = checked
+        for d in diffs[:20]:
+            print(f"DIFF {d}", file=sys.stderr)
+        print(f"check: {n} rows rerun, {len(diffs)} differences", file=sys.stderr)
+        return 1 if diffs else 0
+    return 0
 
 
 def _adoption() -> int:

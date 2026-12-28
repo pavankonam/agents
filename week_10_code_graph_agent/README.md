@@ -1,10 +1,10 @@
 # Code Graph Agent (week 10)
 
-An agent that answers questions about a Python repository (who calls this, what is affected if it changes, what inherits from it) through a code graph built with `ast`, compared with the same agent using only `grep` and `read_file`. The graph follows imports under other names, `self` and `super()`, and types values where the source states it (constructor calls, annotations, literals). Every call it still cannot type is reported with a reason, as a possible caller or as a dynamic dispatch gap, instead of guessed. Since day 3 the agent can edit files, and a graph older than the files it rests on is never trusted silently: it is refused or rebuilt. Since day 4 it can be asked for a rename, judged on the repository: the fixture's tests and a fresh index must both be clean. Since day 5 a grep-first agent shows what happens when the graph tools are there and not used, the host can add a hint to a grep that names a known symbol, and every run gets a label from WRONG to CLEAN with the results it never used. Since day 6 the same agents run over 27 generated repositories that vary in size, aliased imports, levels of callers and untyped receivers, with answers from the generator's plan. Answers to fixture questions are checked against names written by hand.
+An agent that answers questions about a Python repository (who calls this, what is affected if it changes, what inherits from it) through a code graph built with `ast`, compared with the same agent using only `grep` and `read_file`. The graph follows imports under other names, `self` and `super()`, and types values where the source states it (constructor calls, annotations, literals). Every call it still cannot type is reported with a reason, as a possible caller or as a dynamic dispatch gap, instead of guessed. Since day 3 the agent can edit files, and a graph older than the files it rests on is never trusted silently: it is refused or rebuilt. Since day 4 it can be asked for a rename, judged on the repository: the fixture's tests and a fresh index must both be clean. Since day 5 a grep-first agent shows what happens when the graph tools are there and not used, the host can add a hint to a grep that names a known symbol, and every run gets a label from WRONG to CLEAN with the results it never used. Since day 6 the same agents run over 27 generated repositories that vary in size, aliased imports, levels of callers and untyped receivers, with answers from the generator's plan. Since day 7 `report` rebuilds those results from the recorded rows and `--check` reruns every one. Answers to fixture questions are checked against names written by hand.
 
 Prompted by Google's SpannerCG release (2026-12-19), which claims up to 50 percent fewer tokens and 65 percent fewer tool calls for coding agents, and the CodeCompass study (arXiv 2602.20048).
 
-Status: day 6 of 7. See [PRD.md](PRD.md) for the plan, [decision.md](decision.md) for the reasoning and [flow.md](flow.md) for the diagram.
+Status: done (2026-12-22 to 2026-12-28). Final results below and in [results/RESULTS.md](results/RESULTS.md); the retro is at the end of decision.md. See [PRD.md](PRD.md) for the plan, [decision.md](decision.md) for the reasoning and [flow.md](flow.md) for the diagram.
 
 ## Run it
 
@@ -21,6 +21,8 @@ python3 -m code_graph_agent adoption                    # the grep-first agent: 
 python3 -m code_graph_agent stale                       # the three policies after an edit, and partial rebuilds
 python3 -m code_graph_agent seeded --out ../results/seeded_rows.jsonl   # 540 runs over seeded repositories
 python3 -m code_graph_agent seeded --show 2             # one generated repository and its three questions
+python3 -m code_graph_agent report --check              # rebuild the results from the recorded rows and rerun them
+python3 -m code_graph_agent report --check --format markdown --out ../results/RESULTS.md
 ollama pull qwen3:4b
 python3 -m code_graph_agent run --scenario impact_connect --mode graph
 python3 -m code_graph_agent run --scenario impact_connect --mode files
@@ -88,6 +90,24 @@ Every run gets a label. WRONG: the verdict failed. ERRORS: right after a rule th
 
 Numbers are context tokens. Graph tools that are never called cost only schemas. The grep-first agent misses the call through `cents` though it read `pricing.py`, where the only matching line is the import. Followed, the hint fixes that and is cheaper where text hides the answer (an alias, levels of callers), dearer where one grep already shows it.
 
+## Final results (day 7)
+
+`report --check` reads `results/seeded_rows.jsonl`, reruns all 540 rows from their seeds (0 differences) and counts each of the 27 repositories once, since the base shape sits under all four factors.
+
+| Setup | Right | Mean calls | Mean context tokens |
+| --- | ---: | ---: | ---: |
+| files | 52 of 81 | 5.9 | 3007 |
+| graph (graph first) | 65 of 81 | 2.37 | 1643 |
+| graph_unused (graph tools never called) | 52 of 81 | 5.9 | 4890 |
+| both (hint followed) | 65 of 81 | 3.37 | 2549 |
+| both_selective | 65 of 81 | 5.22 | 4251 |
+
+* The graph is never wrong where files are right, and right on 13 that files miss, each in a repository where a direct caller imports the leaf under an alias.
+* On the 52 questions both answer right, the graph uses 1860 mean context tokens against 3158 and is cheaper on 49. The 3 exceptions are method questions at untyped share 0.7, where each possible caller's file is read.
+* All 16 graph failures are impact questions worded without "through other functions". Wording, not tools, is the largest cause of a wrong answer.
+* On the fixture, files are cheaper on three of six questions (subclasses, the untyped receiver, the rename). The SpannerCG claim of about half the tokens holds on the seeded shapes, not everywhere.
+* Every number comes from scripted controls or habits written as code. Live runs with qwen3:4b are still pending: the automation's shell has no Ollama.
+
 ## Seeded repositories (day 6)
 
 `gen.py` writes a package `app/` from a seed and a shape: a leaf function, levels of callers above it (3, then 2 per level), a class with a method called by 4 functions, and 2 functions per module that call nothing. The answers come from the generator's plan, and the graph agrees with them on every repository. Imports only point down, so every package runs (a test imports and calls every function). Each factor is varied alone around the base (8 modules, alias rate 0.3, depth 2, untyped share 0.3) with seeds 1 to 3, and each factor has its own random stream, so raising the alias rate changes only which imports are aliased.
@@ -115,7 +135,7 @@ Passed runs and mean context tokens. By factor: the alias rate moves files (7, 6
 | E1, E2, E3 | `edit_file`: old text not found, found more than once, or the edit leaves invalid Python |
 | A1 | A name in the answer matches nothing, or several things |
 
-## Results (scripted controls, days 1 to 4; unchanged on days 5 and 6)
+## Results (scripted controls, days 1 to 4; unchanged on days 5 to 7)
 
 | Question | Graph calls | Graph context tokens | Files calls | Files context tokens |
 | --- | --- | --- | --- | --- |
