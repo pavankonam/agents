@@ -101,3 +101,23 @@ Answer (from memory): CLEAN, with 50 unused result tokens in the reason. S1 is t
 Verified: `run_control('graph_edit_refuse').rubric['reason']` is `right with no error, 50 result tokens unused`; `HOST_RULES = ("S1",)`; `test_rubric_labels_on_controls`. **PASS**
 
 Day 5 result: 4/4 PASS.
+
+## Day 6 (2026-12-28)
+
+**Q21. Why can every generated repository be imported and run, and how is that checked?**
+Answer (from memory): A caller is placed only in a module whose number is at least that of its target's module, and the method callers import the class from `m0`, so every import points down and there is no cycle. The test writes each of the 27 repositories to a temporary folder, imports every module and calls every level function (the result is 3 plus its level) and every method caller with an instance (3 doubled is 6).
+Verified: `gen.py` picks `rng.choice(mods[int(home[target][1:]):])` with the comment "imports only point down"; `test_every_generated_repository_runs` asserts `get(q)(1) == 1 + 1 + k + 1` and `get(q)(obj, 3) == 6`; 27 distinct (seed, shape) pairs in `grid()` times `SEEDS`. **PASS**
+
+**Q22. All five setups fail 22 impact questions. Why, and what shows the tools are not the cause?**
+Answer (from memory): Those questions are at depth 2 or more and worded "directly or indirectly through calls" or "counting callers of its callers". Both habits decide whether to follow levels with `DEEP_CUES = ("through other functions",)`, so they ask depth 1 and miss the upper levels. Adding those two phrases to the cue makes the failed runs pass with the same tools.
+Verified: `seeded` prints `impact wording 1` 0/10 and `impact wording 2` 0/12 for every setup and wording 0 at 11/11 for graph; `test_every_graph_failure_is_wording_and_widening_the_cue_fixes_it` asserts all 22 graph failures are impact, template not 0, depth above 1, and reruns 4 of them with the widened cue to a pass. **PASS**
+
+**Q23. The selective hint is as right as the always on hint. Why is it dearer?**
+Answer (from memory): Without a hint the grep-first agent takes the files path while still in graph mode, so it pays the graph tool schemas on every turn and also reads every matched file. At alias rate 0 it never fires and costs exactly what unused graph tools cost (5020); with a hint the agent makes one graph call instead (2483).
+Verified: `seeded` prints alias 0.0 `graph_unused 7/9 5020` and `both_selective 7/9 5020`, `both 7/9 2483`; seed 1 there: both_selective took `files`, 5 calls, hinted 0; `test_selective_hint_is_as_right_and_dearer_than_always`. **PASS**
+
+**Q24. Which factor raises the graph's cost, which raises the files cost, and why?**
+Answer (from memory): Untyped share raises the graph's cost (about 1270 to 2380 mean context tokens from 0 to 0.7) because the graph-first agent reads the file of each possible caller. Module count raises the files cost (about 2600 to 3300 from 4 to 16 modules) because grep matches more files and each is read, while the graph answer stays the same size (about 1590 to 1610).
+Verified: `seeded` rows `untyped_share` graph 1268, 1588, 2376 and `modules` files 2608, 3100, 3285, graph 1607, 1588, 1591; `test_size_costs_files_and_untyped_receivers_cost_the_graph`. **PASS**
+
+Day 6 result: 4/4 PASS.

@@ -4,7 +4,8 @@
     python3 quiz/quiz_model.py [--model M] [--record PATH] [--hints]
 
 --fake runs every scripted control (each must end exactly as it declares) and
-then checks the graph against the hand written answers. Live mode asks the model
+then checks the graph against the hand written answers and, since day 6, runs
+the eval over seeded repositories. Live mode asks the model
 every question with graph tools (graded) and with file tools only (reported).
 
 Exit codes: 0 all pass, 1 some failed, 4 Ollama not ready.
@@ -78,6 +79,31 @@ def fake_checks() -> list[bool]:
     out += stale_checks(runs)
     out += change_checks(runs)
     out += adoption_checks(runs)
+    out += seeded_checks()
+    return out
+
+
+def seeded_checks() -> list[bool]:
+    """Day 6: files, graph and both over 27 seeded repositories (D23 to D27)."""
+    from code_graph_agent.seeded import run_grid, summary
+    rows = run_grid()
+    k, f = summary(rows, ("kind",)), summary(rows, ("factor", "value"))
+    out = [_say(len(rows) == 540, "540 seeded runs: 4 factors, 3 values, 3 seeds, 3 questions, 5 setups")]
+    out.append(_say(k["direct", "graph"]["passed"] == 36 and k["method", "graph"]["passed"] == 36,
+                    "the graph-first agent is right on all 72 direct and method questions"))
+    out.append(_say(all(r["passed"] == (r["aliased_direct"] == 0) for r in rows
+                        if r["kind"] == "direct" and r["setup"] == "files"),
+                    "files miss a direct question exactly when a direct caller imports the leaf under an alias"))
+    bad = [r for r in rows if r["setup"] == "graph" and not r["passed"]]
+    out.append(_say(bad and all(r["kind"] == "impact" and r["template"] != 0 and r["depth"] > 1 for r in bad),
+                    f"all {len(bad)} graph failures are impact questions worded without 'through other functions'"))
+    out.append(_say(all(c["passed"] == f[fa, v, "both"]["passed"] and c["mean_context"] > f[fa, v, "both"]["mean_context"]
+                        for (fa, v, s), c in f.items() if s == "both_selective"),
+                    "a selective hint is as right as an always on hint and dearer at every factor value"))
+    for kind in ("direct", "impact", "method"):
+        print(f"INFO seeded {kind}: " + ", ".join(f"{s} {k[kind, s]['passed']}/{k[kind, s]['runs']} "
+                                                f"{k[kind, s]['mean_context']}" for s in
+                                                ("files", "graph", "graph_unused", "both", "both_selective")))
     return out
 
 

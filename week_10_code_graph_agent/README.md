@@ -1,10 +1,10 @@
 # Code Graph Agent (week 10)
 
-An agent that answers questions about a Python repository (who calls this, what is affected if it changes, what inherits from it) through a code graph built with `ast`, compared with the same agent using only `grep` and `read_file`. The graph follows imports under other names, `self` and `super()`, and types values where the source states it (constructor calls, annotations, literals). Every call it still cannot type is reported with a reason, as a possible caller or as a dynamic dispatch gap, instead of guessed. Since day 3 the agent can edit files, and a graph older than the files it rests on is never trusted silently: it is refused or rebuilt. Since day 4 it can be asked for a rename, judged on the repository: the fixture's tests and a fresh index must both be clean. Since day 5 a grep-first agent shows what happens when the graph tools are there and not used, the host can add a hint to a grep that names a known symbol, and every run gets a label from WRONG to CLEAN with the results it never used. Answers to questions are checked against names written by hand.
+An agent that answers questions about a Python repository (who calls this, what is affected if it changes, what inherits from it) through a code graph built with `ast`, compared with the same agent using only `grep` and `read_file`. The graph follows imports under other names, `self` and `super()`, and types values where the source states it (constructor calls, annotations, literals). Every call it still cannot type is reported with a reason, as a possible caller or as a dynamic dispatch gap, instead of guessed. Since day 3 the agent can edit files, and a graph older than the files it rests on is never trusted silently: it is refused or rebuilt. Since day 4 it can be asked for a rename, judged on the repository: the fixture's tests and a fresh index must both be clean. Since day 5 a grep-first agent shows what happens when the graph tools are there and not used, the host can add a hint to a grep that names a known symbol, and every run gets a label from WRONG to CLEAN with the results it never used. Since day 6 the same agents run over 27 generated repositories that vary in size, aliased imports, levels of callers and untyped receivers, with answers from the generator's plan. Answers to fixture questions are checked against names written by hand.
 
 Prompted by Google's SpannerCG release (2026-12-19), which claims up to 50 percent fewer tokens and 65 percent fewer tool calls for coding agents, and the CodeCompass study (arXiv 2602.20048).
 
-Status: day 5 of 7. See [PRD.md](PRD.md) for the plan, [decision.md](decision.md) for the reasoning and [flow.md](flow.md) for the diagram.
+Status: day 6 of 7. See [PRD.md](PRD.md) for the plan, [decision.md](decision.md) for the reasoning and [flow.md](flow.md) for the diagram.
 
 ## Run it
 
@@ -19,6 +19,8 @@ python3 -m code_graph_agent query references to_cents  # what a rename has to to
 python3 -m code_graph_agent controls                    # 29 scripted runs with their rubric labels, no Ollama
 python3 -m code_graph_agent adoption                    # the grep-first agent: files, graph, hints ignored, hints followed
 python3 -m code_graph_agent stale                       # the three policies after an edit, and partial rebuilds
+python3 -m code_graph_agent seeded --out ../results/seeded_rows.jsonl   # 540 runs over seeded repositories
+python3 -m code_graph_agent seeded --show 2             # one generated repository and its three questions
 ollama pull qwen3:4b
 python3 -m code_graph_agent run --scenario impact_connect --mode graph
 python3 -m code_graph_agent run --scenario impact_connect --mode files
@@ -86,6 +88,20 @@ Every run gets a label. WRONG: the verdict failed. ERRORS: right after a rule th
 
 Numbers are context tokens. Graph tools that are never called cost only schemas. The grep-first agent misses the call through `cents` though it read `pricing.py`, where the only matching line is the import. Followed, the hint fixes that and is cheaper where text hides the answer (an alias, levels of callers), dearer where one grep already shows it.
 
+## Seeded repositories (day 6)
+
+`gen.py` writes a package `app/` from a seed and a shape: a leaf function, levels of callers above it (3, then 2 per level), a class with a method called by 4 functions, and 2 functions per module that call nothing. The answers come from the generator's plan, and the graph agrees with them on every repository. Imports only point down, so every package runs (a test imports and calls every function). Each factor is varied alone around the base (8 modules, alias rate 0.3, depth 2, untyped share 0.3) with seeds 1 to 3, and each factor has its own random stream, so raising the alias rate changes only which imports are aliased.
+
+Setups: `files` (grep-first, file tools only), `graph` (graph-first: one graph call, then the files of possible callers), `graph_unused` (grep-first with graph tools it never calls), `both` (grep-first, hint always on and followed), `both_selective` (hint only where text search misses a line).
+
+| Question kind | files | graph | graph_unused | both | both_selective |
+| --- | --- | --- | --- | --- | --- |
+| direct callers | 23/36, 2527 | 36/36, 1249 | 23/36, 4211 | 36/36, 2100 | 36/36, 3327 |
+| impact | 11/36, 3277 | 14/36, 1268 | 11/36, 5253 | 14/36, 2118 | 14/36, 4220 |
+| method callers | 36/36, 3286 | 36/36, 2370 | 36/36, 5298 | 36/36, 3382 | 36/36, 5298 |
+
+Passed runs and mean context tokens. By factor: the alias rate moves files (7, 6 and 3 of 9 right at 0, 0.3 and 0.7) and not the graph (7 of 9 each); size costs files (2608, 3100, 3285 tokens from 4 to 16 modules) and not the graph (about 1600); untyped receivers cost the graph (1268, 1588, 2376) and not files. The graph's 22 failures are all impact questions worded "directly or indirectly through calls" or "counting callers of its callers", which neither habit reads as asking for levels; every setup fails those alike, and widening the cue fixes them. The selective hint is as right as the always on one and dearer at every factor value, so it is not the default. Totals by kind count the base shape's 3 repositories once per factor; `python3 -m code_graph_agent seeded` prints the table per factor value and per wording.
+
 ## Rules
 
 | Rule | Meaning |
@@ -99,7 +115,7 @@ Numbers are context tokens. Graph tools that are never called cost only schemas.
 | E1, E2, E3 | `edit_file`: old text not found, found more than once, or the edit leaves invalid Python |
 | A1 | A name in the answer matches nothing, or several things |
 
-## Results (scripted controls, days 1 to 4; unchanged on day 5)
+## Results (scripted controls, days 1 to 4; unchanged on days 5 and 6)
 
 | Question | Graph calls | Graph context tokens | Files calls | Files context tokens |
 | --- | --- | --- | --- | --- |

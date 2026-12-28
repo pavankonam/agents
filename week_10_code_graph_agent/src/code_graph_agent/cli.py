@@ -25,6 +25,9 @@ def main(argv=None) -> int:
     sub.add_parser("controls", help="run every scripted control, no Ollama")
     sub.add_parser("stale", help="apply the edit of callers_after_edit and ask callers to_cents under each policy")
     sub.add_parser("adoption", help="the grep-first agent on four questions: files, graph without and with hints")
+    sd = sub.add_parser("seeded", help="files, graph and both over seeded repositories, by shape, no Ollama")
+    sd.add_argument("--out", help="write every row as a JSON line to this file")
+    sd.add_argument("--show", type=int, metavar="SEED", help="print the base shape repository of this seed")
     r = sub.add_parser("run", help="ask a local model one question, or run one control")
     r.add_argument("--scenario", choices=sorted(SCENARIOS), default="callers_to_cents")
     r.add_argument("--mode", choices=sorted(MODES), default="graph")
@@ -65,6 +68,8 @@ def main(argv=None) -> int:
         return _stale()
     if a.cmd == "adoption":
         return _adoption()
+    if a.cmd == "seeded":
+        return _seeded(a.out, a.show)
     if a.control:
         res = run_control(a.control)
     else:
@@ -87,6 +92,25 @@ def _adoption() -> int:
             rb = r.rubric
             print(f"{name:<18} {setup:<18} {took:<6} {'PASS' if r.passed else 'FAIL':<7} {rb['label']:<9} "
                   f"{r.calls:>5} {r.context_tokens:>7} {rb['unused_tokens']:>4}/{rb['result_tokens']}")
+    return 0
+
+
+def _seeded(out: str | None, show: int | None) -> int:
+    """The eval over seeded repositories (D23 to D27): passed/runs and mean context tokens."""
+    from .gen import generate
+    from .seeded import run_grid, table_lines, write_rows
+    if show is not None:
+        repo = generate(show)
+        for path, text in repo.files.items():
+            print(f"# {path}\n{text}")
+        for sc in repo.scenarios.values():
+            print(f"# {sc.name}: {sc.question}\n#   {', '.join(sorted(sc.expected))}")
+        return 0
+    rows = run_grid()
+    print("\n".join(table_lines(rows)))
+    if out:
+        write_rows(rows, out)
+        print(f"{len(rows)} rows written to {out}")
     return 0
 
 

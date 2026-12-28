@@ -9,6 +9,13 @@ found until nothing is new. With a hint that names the asked symbol and the grap
 tool the question needs, it calls that tool once, reads the files of any possible
 callers, and answers with the edges and those possible callers. Gaps are left out,
 as the scripted graph references leave them. It runs without Ollama.
+
+Since day 6 a hint is checked after every grep, not only the first: a hint that
+arrives on a later grep (a selective hint fires only where text search misses
+something, D25) still sends it to the graph tool for the asked symbol. On the
+fixture the first grep always carries the hint when hints are on, so day 5's
+numbers do not move. `GraphFirstClient` is the other habit: it calls the graph
+tool first and never greps (D24).
 """
 
 from __future__ import annotations
@@ -21,16 +28,19 @@ from .llm import LLMResponse, ToolCall
 from .tools import MAX_DEPTH
 
 SKIP = ("def ", "async def ", "class ", "import ", "from ")
+TARGET = re.compile(r"\b(?:shop|tests|app)(?:\.\w+)+")
+DEEP_CUES = ("through other functions",)      # day 5's habit, kept as it was so wording can be measured (D24)
 
 
-class GrepFirstClient:
-    def __init__(self, question: str, files: dict[str, str] | None = None, follow_hints: bool = True):
-        self.files = files if files is not None else load_repo()
-        self.follow_hints = follow_hints
-        self.tools: set[str] = set()
-        self.path_taken = ""            # "graph" or "files", for reports
-        self._gen = self._plan(question)
-        self._started = False
+def _ask(question: str) -> tuple[str, bool, bool]:
+    """The symbol asked about, whether the question is about inheritance, and whether it asks for levels."""
+    target = TARGET.search(question).group(0).rstrip(".")
+    inherit = "inherit" in question
+    return target, inherit, inherit or any(c in question for c in DEEP_CUES)
+
+
+class _Planned:
+    """A client that runs a generator of tool calls, fed each tool result."""
 
     def chat(self, messages: list[dict], tools: list[dict]) -> LLMResponse:
         self.tools = {t["function"]["name"] for t in tools}
@@ -42,23 +52,45 @@ class GrepFirstClient:
         self._started = True
         return LLMResponse(tool_calls=[ToolCall(name, args)])
 
+    def _graph(self, tool: str, target: str, deep: bool):
+        """Ask the graph once, read the files of possible callers, answer with edges and possible callers."""
+        self.path_taken = "graph"
+        args = {"symbol": target, **({"depth": MAX_DEPTH} if deep and tool == "callers" else {})}
+        res = yield (tool, args)
+        names = set(res.get("subclasses", [])) | {c["name"] for c in res.get("callers", [])}
+        for path in dict.fromkeys(p["at"].split(":")[0] for p in res.get("possible", [])):
+            yield ("read_file", {"path": path})
+        names |= {p["name"] for p in res.get("possible", [])}
+        yield ("finish", {"answer": sorted(names), "summary": f"from {tool}"})
+
+
+class GraphFirstClient(_Planned):
+    """Calls the graph tool the question needs first, with no grep (D24)."""
+
+    def __init__(self, question: str, files: dict[str, str] | None = None):
+        self.tools: set[str] = set()
+        self.path_taken = ""
+        target, inherit, deep = _ask(question)
+        self._gen = self._graph("subclasses" if inherit else "callers", target, deep)
+        self._started = False
+
+
+class GrepFirstClient(_Planned):
+    def __init__(self, question: str, files: dict[str, str] | None = None, follow_hints: bool = True):
+        self.files = files if files is not None else load_repo()
+        self.follow_hints = follow_hints
+        self.tools: set[str] = set()
+        self.path_taken = ""            # "graph" or "files", for reports
+        self._gen = self._plan(question)
+        self._started = False
+
     def _plan(self, question: str):
-        target = re.search(r"\b(?:shop|tests)(?:\.\w+)+", question).group(0)
+        target, inherit, deep = _ask(question)
         short = target.rsplit(".", 1)[-1]
-        inherit = "inherit" in question
-        deep = inherit or "through other functions" in question
-        out = yield ("grep", {"pattern": _pattern([short], inherit)})
         tool = "subclasses" if inherit else "callers"
-        sym = next((s for s in (out.get("hint") or {}).get("symbols", []) if s["name"] == target), None)
-        if self.follow_hints and sym and tool in sym["try"] and tool in self.tools:
-            self.path_taken = "graph"
-            args = {"symbol": target, **({"depth": MAX_DEPTH} if deep and tool == "callers" else {})}
-            res = yield (tool, args)
-            names = set(res.get("subclasses", [])) | {c["name"] for c in res.get("callers", [])}
-            for path in dict.fromkeys(p["at"].split(":")[0] for p in res.get("possible", [])):
-                yield ("read_file", {"path": path})
-            names |= {p["name"] for p in res.get("possible", [])}
-            yield ("finish", {"answer": sorted(names), "summary": f"from {tool} after the grep hint"})
+        out = yield ("grep", {"pattern": _pattern([short], inherit)})
+        if self._follows(out, target, tool, first=True):
+            yield from self._graph(tool, target, deep)
             return
         self.path_taken = "files"
         names, asked, read = set(), {short}, set()
@@ -83,7 +115,17 @@ class GrepFirstClient:
                 break
             asked |= set(frontier)
             out = yield ("grep", {"pattern": _pattern(frontier, inherit)})
+            if self._follows(out, target, tool, first=False):
+                yield from self._graph(tool, target, deep)
+                return
         yield ("finish", {"answer": sorted(names), "summary": "from grep and the files it matched"})
+
+    def _follows(self, out: dict, target: str, tool: str, first: bool) -> bool:
+        """The first grep's hint must name the asked symbol; a later hint on any symbol is enough."""
+        if not self.follow_hints or tool not in self.tools:
+            return False
+        syms = (out.get("hint") or {}).get("symbols", [])
+        return any(tool in s["try"] and (s["name"] == target or not first) for s in syms)
 
 
 def _pattern(names: list[str], inherit: bool) -> str:

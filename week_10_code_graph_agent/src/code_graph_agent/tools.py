@@ -11,6 +11,8 @@ and answers from the new graph (D14). A change task (day 4) also gets
 `references`, the places a rename has to touch (D17). Since day 5 a Workbench made
 with `hints=True` adds a `hint` to a grep result whose pattern names a symbol the
 graph knows, with the graph tool to try and what the text search may miss (D20).
+Since day 6 `hints="selective"` adds it only for symbols with a line text search
+misses: an aliased import or a subclass through another class (D25).
 """
 
 from __future__ import annotations
@@ -153,7 +155,9 @@ class Workbench:
         if change and mode == "graph":
             # only a change task gets references, so earlier questions keep their schema cost (D17)
             self.tools = {**CHANGE_TOOLS, **self.tools}
-        self.hints = hints and mode == "graph"   # a hint names graph tools, so files mode never gets one
+        if hints not in (False, True, "selective"):
+            raise ValueError("hints must be False, True or 'selective'")
+        self.hints = hints if mode == "graph" else False   # a hint names graph tools, so files mode never gets one
         self.hinted = 0                           # grep results that carried a hint
         self.edits: list[dict] = []
         self.reindexed: list[list[str]] = []     # files rebuilt, one list per reindex
@@ -365,7 +369,7 @@ class Workbench:
         if not found:
             return None
         symbols = []
-        for q in found[:MAX_HINTS]:
+        for q in found:
             node = self.graph.nodes[q]
             try_ = (["subclasses", "callers"] if node.kind == "class" else ["callers"])
             if "references" in self.tools:
@@ -384,11 +388,17 @@ class Workbench:
             symbols.append({"name": q, "kind": node.kind, "at": f"{node.path}:{node.line}", "try": try_,
                             **({"text_search_misses": misses} if misses else {}),
                             **({"graph_lists_as_possible": blind} if blind else {})})
-        out = {"symbols": symbols,
+        if self.hints == "selective":
+            # only where the graph knows a line text search cannot find (D25)
+            symbols = [s for s in symbols if "text_search_misses" in s]
+            if not symbols:
+                return None
+        more = len(symbols) - MAX_HINTS
+        out = {"symbols": symbols[:MAX_HINTS],
                "note": "grep matches text. The code graph knows these symbols; the tools in try answer from "
                        "the parsed source, imports and aliases included."}
-        if len(found) > MAX_HINTS:
-            out["more"] = len(found) - MAX_HINTS
+        if more > 0:
+            out["more"] = more
         return out
 
     def _read_file(self, path: str = "") -> dict:
