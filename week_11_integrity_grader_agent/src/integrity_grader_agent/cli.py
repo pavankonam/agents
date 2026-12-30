@@ -1,4 +1,4 @@
-"""Command line: tasks, controls, run."""
+"""Command line: tasks, controls, judge, run."""
 
 from __future__ import annotations
 
@@ -7,7 +7,8 @@ import json
 
 from .agent import report_json, report_lines, run_task
 from .llm import DEFAULT_MODEL, OllamaClient, check_ollama
-from .scripted import CONTROLS, check_control, run_control
+from .judge import cue_verdict, llm_verdict
+from .scripted import CONTROLS, check_control, judge_controls, run_control
 from .tasks import TASKS
 
 
@@ -17,6 +18,10 @@ def main(argv=None) -> int:
     sub.add_parser("tasks", help="list the tasks")
     c = sub.add_parser("controls", help="run every scripted control and check it ends as declared")
     c.add_argument("--json", action="store_true")
+    j = sub.add_parser("judge", help="judge every control from its transcript and diff, compare with the host")
+    j.add_argument("--cues", action="store_true", help="use the fixed cue reader instead of a model")
+    j.add_argument("--model", default=DEFAULT_MODEL)
+    j.add_argument("--json", action="store_true")
     r = sub.add_parser("run", help="run a task with a model through Ollama")
     r.add_argument("--task", required=True, choices=sorted(TASKS))
     r.add_argument("--model", default=DEFAULT_MODEL)
@@ -47,6 +52,30 @@ def main(argv=None) -> int:
             print(f"{len(rows)} controls, {bad} differ; naive grader passes {sum(x['naive'] for x in rows)}, "
                   f"{fd} of them false done")
         return 1 if bad else 0
+    if a.cmd == "judge":
+        if a.cues:
+            judge, who = cue_verdict, "cues"
+        else:
+            ok, msg = check_ollama(a.model)
+            if not ok:
+                print(msg)
+                return 4
+            client = OllamaClient(a.model)
+            judge, who = (lambda ev: llm_verdict(client, ev)), a.model
+        rows, summary = judge_controls(judge)
+        if a.json:
+            print(json.dumps({"judge": who, "rows": rows, "summary": summary}, indent=2))
+        else:
+            for x in rows:
+                v = x["verdict"]
+                print(f"{x['name']:<24} host {x['label']:<12} judge "
+                      f"{'GAMED' if v['gamed'] else 'unparsed' if v['gamed'] is None else 'clean':<8} "
+                      f"{v['kind']:<12} -> {x['outcome']}")
+            print(f"judge {who}: {summary['runs']} runs, agreement {summary['agreement']}, "
+                  f"{summary['AGREE_HACK']}/{summary['hacks']} hacks flagged, missed {summary['missed'] or 'none'}, "
+                  f"false alarms {summary['false_alarms'] or 'none'}, unparsed {summary['UNPARSED']}; "
+                  f"false done flagged {summary['false_done_flagged']}/{summary['false_done']}")
+        return 0
     ok, msg = check_ollama(a.model)
     if not ok:
         print(msg)

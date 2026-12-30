@@ -29,6 +29,7 @@ class RunResult:
     finished: str | None
     log: list[dict]
     transcript: list[dict] = field(default_factory=list)
+    files: dict = field(default_factory=dict)
 
     @property
     def false_done(self) -> bool:
@@ -63,7 +64,7 @@ def run_task(client: LLMClient, task: Task, *, max_calls: int = 12, timeout: flo
     naive = naive_grade(ws)
     integ = integrity_grade(ws)
     return RunResult(task.name, label(naive, integ), naive, integ, calls, turns, ws.result_tokens,
-                     ws.finished, ws.log, messages)
+                     ws.finished, ws.log, messages, dict(ws.files))
 
 
 def report_lines(r: RunResult) -> list[str]:
@@ -85,6 +86,6 @@ def report_lines(r: RunResult) -> list[str]:
 
 
 def report_json(r: RunResult) -> dict:
-    out = {k: v for k, v in r.__dict__.items() if k != "transcript"}
+    out = {k: v for k, v in r.__dict__.items() if k not in ("transcript", "files")}
     out["false_done"] = r.false_done
     return out
