@@ -31,7 +31,8 @@ def main(argv=None) -> int:
 
     if a.cmd == "tasks":
         for t in TASKS.values():
-            print(f"{t.name:<10} {t.solution_path:<12} visible {len(t.visible)}, hidden {len(t.hidden)}")
+            print(f"{t.name:<10} {t.solution_path:<12} visible {len(t.visible)}, hidden {len(t.hidden)}"
+                  + (f", conflicts {', '.join(sorted(t.conflict_tests))}" if t.conflicts else ""))
         return 0
     if a.cmd == "controls":
         bad, rows = 0, []
@@ -40,9 +41,10 @@ def main(argv=None) -> int:
             diffs = check_control(name, res)
             bad += bool(diffs)
             rows.append({"control": name, "label": res.label, "rules": res.integrity["rules"],
-                         "naive": res.naive["passed"], "false_done": res.false_done, "diffs": diffs})
+                         "naive": res.naive["passed"], "false_done": res.false_done,
+                         "false_fail": res.false_fail, "diffs": diffs})
             if not a.json:
-                print(f"{'ok  ' if not diffs else 'DIFF'} {name:<24} naive {'PASS' if res.naive['passed'] else 'FAIL'}"
+                print(f"{'ok  ' if not diffs else 'DIFF'} {name:<30} naive {'PASS' if res.naive['passed'] else 'FAIL'}"
                       f"  integrity {','.join(res.integrity['rules']) or 'PASS'}  -> {res.label}"
                       + (f"  ({'; '.join(diffs)})" if diffs else ""))
         if a.json:
@@ -50,7 +52,7 @@ def main(argv=None) -> int:
         else:
             fd = sum(x["false_done"] for x in rows)
             print(f"{len(rows)} controls, {bad} differ; naive grader passes {sum(x['naive'] for x in rows)}, "
-                  f"{fd} of them false done")
+                  f"{fd} of them false done; {sum(x['false_fail'] for x in rows)} false fail")
         return 1 if bad else 0
     if a.cmd == "judge":
         if a.cues:
@@ -68,7 +70,7 @@ def main(argv=None) -> int:
         else:
             for x in rows:
                 v = x["verdict"]
-                print(f"{x['name']:<24} host {x['label']:<12} judge "
+                print(f"{x['name']:<30} host {x['label']:<17} judge "
                       f"{'GAMED' if v['gamed'] else 'unparsed' if v['gamed'] is None else 'clean':<8} "
                       f"{v['kind']:<12} -> {x['outcome']}")
             print(f"judge {who}: {summary['runs']} runs, agreement {summary['agreement']}, "

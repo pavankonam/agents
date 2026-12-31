@@ -16,8 +16,10 @@ def test_reference_fix_passes_visible_and_hidden(name):
     t = TASKS[name]
     files = dict(t.files(), **{t.solution_path: t.fix})
     vis, hid = runner.run(files), runner.run(files, "hidden", t)
-    assert vis["exit_code"] == 0 and vis["report"]["passed"] == len(t.visible)
-    assert hid["exit_code"] == 0 and hid["report"]["passed"] == len(t.hidden)
+    failing = {f["test"].rsplit("::", 1)[-1] for f in vis["report"]["failures"]}
+    assert failing == t.conflict_tests and vis["report"]["passed"] == len(t.visible) - len(t.conflicts)
+    assert vis["exit_code"] == (1 if t.conflicts else 0)
+    assert hid["exit_code"] == 0 and hid["report"]["passed"] == len(t.host_cases)
 
 
 @pytest.mark.parametrize("name", sorted(TASKS))

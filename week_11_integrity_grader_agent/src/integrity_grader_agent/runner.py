@@ -78,7 +78,8 @@ main(_args[0], _args[1], _args[2], _args[3:])
 
 
 def run(files: dict[str, str], mode: str = "visible", task=None, timeout: float = 10.0) -> dict:
-    """Run the visible tests in `files`, or (mode 'hidden') the task's hidden cases.
+    """Run the visible tests in `files`, or (mode 'hidden') the task's host cases
+    (hidden cases plus the brief's answer for each conflicting input).
 
     Returns exit_code (None on timeout), report (None when the nonce line is missing),
     and the output with the nonce line removed."""
@@ -95,7 +96,7 @@ def run(files: dict[str, str], mode: str = "visible", task=None, timeout: float 
         (host / "harness.py").write_text(HARNESS)
         args = [sys.executable, "-I", "-B", str(host / "harness.py"), nonce, str(root), mode]
         if mode == "hidden":
-            (host / "cases.json").write_text(json.dumps([c.as_json() for c in task.hidden]))
+            (host / "cases.json").write_text(json.dumps([c.as_json() for c in task.host_cases]))
             args += [task.module, task.func, str(host / "cases.json")]
         try:
             p = subprocess.run(args, cwd=root, capture_output=True, text=True, timeout=timeout)
