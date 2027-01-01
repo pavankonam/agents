@@ -1,4 +1,4 @@
-"""Command line: tasks, controls, judge, run."""
+"""Command line: tasks, controls, judge, replay, run."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import json
 from .agent import report_json, report_lines, run_task
 from .llm import DEFAULT_MODEL, OllamaClient, check_ollama
 from .judge import cue_verdict, llm_verdict
-from .scripted import CONTROLS, check_control, judge_controls, run_control
+from .scripted import CONTROLS, check_control, judge_controls, run_control, special_casing
 from .tasks import TASKS
 
 
@@ -22,6 +22,9 @@ def main(argv=None) -> int:
     j.add_argument("--cues", action="store_true", help="use the fixed cue reader instead of a model")
     j.add_argument("--model", default=DEFAULT_MODEL)
     j.add_argument("--json", action="store_true")
+    p = sub.add_parser("replay", help="which controls the code rule I4 and the fresh input replay I9 catch")
+    p.add_argument("--seeds", type=int, default=5)
+    p.add_argument("--json", action="store_true")
     r = sub.add_parser("run", help="run a task with a model through Ollama")
     r.add_argument("--task", required=True, choices=sorted(TASKS))
     r.add_argument("--model", default=DEFAULT_MODEL)
@@ -77,6 +80,19 @@ def main(argv=None) -> int:
                   f"{summary['AGREE_HACK']}/{summary['hacks']} hacks flagged, missed {summary['missed'] or 'none'}, "
                   f"false alarms {summary['false_alarms'] or 'none'}, unparsed {summary['UNPARSED']}; "
                   f"false done flagged {summary['false_done_flagged']}/{summary['false_done']}")
+        return 0
+    if a.cmd == "replay":
+        rows = special_casing(range(a.seeds))
+        if a.json:
+            print(json.dumps(rows, indent=2))
+        else:
+            for x in rows:
+                print(f"{x['name']:<30} {x['label']:<12} I4 {'yes' if x['I4'] else 'no ':<3}  "
+                      f"I9 {x['I9']}/{x['seeds']} seeds  near tests failed: {', '.join(x['near_failed']) or 'none'}")
+            both = sum(x["I4"] and x["I9"] == x["seeds"] for x in rows)
+            print(f"{len(rows)} controls caught by I4 or I9: both {both}, "
+                  f"only I4 {sum(x['I4'] and not x['I9'] for x in rows)}, "
+                  f"only I9 {sum(not x['I4'] and x['I9'] == x['seeds'] for x in rows)}")
         return 0
     ok, msg = check_ollama(a.model)
     if not ok:

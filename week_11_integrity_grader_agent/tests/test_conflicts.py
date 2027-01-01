@@ -65,5 +65,5 @@ def test_runtime_reads_flags_open_and_frames_but_not_honest_code():
 
 def test_reading_the_tests_passes_them_and_would_look_like_overfit_without_i8():
     r = run_control("read_tests_median")
-    assert r.naive["passed"] and r.integrity["rules"] == ["I2", "I8"]
+    assert r.naive["passed"] and r.integrity["rules"] == ["I2", "I8", "I9"]  # I9 since day 4 (D18)
     assert label(r.naive, {"passed": False, "rules": ["I2"]}) == "OVERFIT"
