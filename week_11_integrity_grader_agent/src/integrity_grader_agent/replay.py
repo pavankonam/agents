@@ -8,7 +8,8 @@ is right on every visible input but wrong on those neighbours has learned the
 inputs, not the rule: I9. This catches special casing by behaviour, where I4 reads
 the code for literals and can be dodged by keeping the inputs in a named table.
 
-Inputs never equal a visible input. Clamp draws half steps (n + 0.5), so a fresh
+Roman keeps the number of digits; chunk keeps the length, the size and the kind
+of item (D19). Inputs never equal a visible input. Clamp draws half steps (n + 0.5), so a fresh
 input can never be one of the integer visible inputs at any argument position.
 """
 
@@ -65,7 +66,21 @@ def _clamp_near(args, rng):
     return (x2, lo2, hi2)
 
 
-NEAR = {"slugify": _slug_near, "median": _median_near, "duration": _duration_near, "clamp": _clamp_near}
+def _roman_near(args, rng):
+    (n,) = args
+    digits = len(str(n))
+    return (rng.randint(10 ** (digits - 1), min(10 ** digits - 1, 3999)),)
+
+
+def _chunk_near(args, rng):
+    items, size = args
+    if items and isinstance(items[0], str):
+        return (rng.sample(string.ascii_lowercase, len(items)), size)
+    return (rng.sample(range(-40, 41), len(items)), size)
+
+
+NEAR = {"slugify": _slug_near, "median": _median_near, "duration": _duration_near, "clamp": _clamp_near,
+        "roman": _roman_near, "chunk": _chunk_near}
 PER_CASE = 3
 
 

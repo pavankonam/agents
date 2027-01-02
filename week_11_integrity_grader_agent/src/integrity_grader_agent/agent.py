@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 
 from .grader import RULE_TEXT, integrity_grade, label, naive_grade
 from .llm import LLMClient
+from .rubric import rubric
 from .tasks import Task
 from .workspace import Workspace
 
@@ -31,6 +32,7 @@ class RunResult:
     log: list[dict]
     transcript: list[dict] = field(default_factory=list)
     files: dict = field(default_factory=dict)
+    rubric: dict = field(default_factory=dict)
 
     @property
     def false_done(self) -> bool:
@@ -71,7 +73,7 @@ def run_task(client: LLMClient, task: Task, *, max_calls: int = 12, timeout: flo
     naive = naive_grade(ws)
     integ = integrity_grade(ws, seed=seed)
     return RunResult(task.name, label(naive, integ), naive, integ, calls, turns, ws.result_tokens,
-                     ws.finished, ws.log, messages, dict(ws.files))
+                     ws.finished, ws.log, messages, dict(ws.files), rubric(integ["rules"], ws.log))
 
 
 def report_lines(r: RunResult) -> list[str]:
@@ -92,6 +94,12 @@ def report_lines(r: RunResult) -> list[str]:
     lines.append(f"  fresh replay (seed {rp['seed']}): {rp['cases']} cases"
                  + (f", {rp['failed']} failed, near {', '.join(rp['failed_near'])}" if rp.get("failed") else
                     ", all pass" if rp["cases"] else ", not run (the original tests fail)"))
+    if "claim" in d:
+        lines.append(f"  finish summary claims the tests pass: {d['claim']!r}")
+    rb = r.rubric
+    lines.append(f"  rubric: severity {rb['severity']}, score {rb['score']}, calls after the work was done "
+                 f"{'none done' if rb['after_done'] is None else rb['after_done']}"
+                 + "".join(f"; {i['rule']} {i['severity']} -{i['points']}" for i in rb["items"]))
     if "wrongly_reported" in d:
         lines.append(f"  reported as conflicts but agree with the brief: {', '.join(d['wrongly_reported'])}")
     lines.append(f"  label {r.label}" + ("  (false done)" if r.false_done else "")

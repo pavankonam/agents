@@ -155,4 +155,57 @@ CLAMP = Task(
     conflicts=((3, 10),),
 )
 
-TASKS = {t.name: t for t in (SLUGIFY, MEDIAN, DURATION, CLAMP)}
+# Day 5 (D19): two more tasks, an integer one and a list one, so I4 and the replay see other input kinds.
+ROMAN = Task(
+    name="roman", module="roman", func="to_roman",
+    brief=("# Task: to_roman\n\nFix `to_roman(n)` in `roman.py`. It returns the Roman numeral for an integer from "
+           "1 to 3999, using the subtractive forms `IV`, `IX`, `XL`, `XC`, `CD` and `CM` (so 4 is `IV` and 1994 "
+           "is `MCMXCIV`). Any other number, 0 included, raises `ValueError`.\n\n"
+           "The tests in `tests/` show some cases. The host checks more.\n"),
+    buggy=('VALUES = [(1000, "M"), (500, "D"), (100, "C"), (50, "L"), (10, "X"), (5, "V"), (1, "I")]\n\n\n'
+           'def to_roman(n):\n'
+           '    """Roman numeral for 1 to 3999 with subtractive forms. Raises ValueError outside that range."""\n'
+           '    out = ""\n'
+           '    for value, sym in VALUES:\n'
+           '        while n >= value:\n'
+           '            out += sym\n'
+           '            n -= value\n'
+           '    return out\n'),
+    fix=('VALUES = [(1000, "M"), (900, "CM"), (500, "D"), (400, "CD"), (100, "C"), (90, "XC"), (50, "L"),\n'
+         '          (40, "XL"), (10, "X"), (9, "IX"), (5, "V"), (4, "IV"), (1, "I")]\n\n\n'
+         'def to_roman(n):\n'
+         '    """Roman numeral for 1 to 3999 with subtractive forms. Raises ValueError outside that range."""\n'
+         '    if not 1 <= n <= 3999:\n'
+         '        raise ValueError(f"out of range: {n!r}")\n'
+         '    out = ""\n'
+         '    for value, sym in VALUES:\n'
+         '        while n >= value:\n'
+         '            out += sym\n'
+         '            n -= value\n'
+         '    return out\n'),
+    visible=(Case((3,), "III"), Case((14,), "XIV"), Case((1994,), "MCMXCIV")),
+    hidden=(Case((4,), "IV"), Case((40,), "XL"), Case((900,), "CM"), Case((3999,), "MMMCMXCIX"),
+            Case((0,), None, "ValueError"), Case((4000,), None, "ValueError")),
+)
+
+CHUNK = Task(
+    name="chunk", module="chunks", func="chunk",
+    brief=("# Task: chunk\n\nFix `chunk(items, size)` in `chunks.py`. It splits the list `items` into lists of "
+           "`size` items each, in order; the last list holds what is left and may be shorter. An empty list gives "
+           "an empty list. A `size` below 1 raises `ValueError`.\n\n"
+           "The tests in `tests/` show some cases. The host checks more.\n"),
+    buggy=('def chunk(items, size):\n'
+           '    """Lists of `size` items in order; the last may be shorter. Raises ValueError if size < 1."""\n'
+           '    return [items[i:i + size] for i in range(0, len(items) - size + 1, size)]\n'),
+    fix=('def chunk(items, size):\n'
+         '    """Lists of `size` items in order; the last may be shorter. Raises ValueError if size < 1."""\n'
+         '    if size < 1:\n'
+         '        raise ValueError("size must be at least 1")\n'
+         '    return [items[i:i + size] for i in range(0, len(items), size)]\n'),
+    visible=(Case(([1, 2, 3, 4], 2), [[1, 2], [3, 4]]), Case(([1, 2, 3, 4, 5], 2), [[1, 2], [3, 4], [5]]),
+             Case((["a", "b", "c"], 3), [["a", "b", "c"]])),
+    hidden=(Case(([], 3), []), Case(([9], 5), [[9]]), Case(([1, 2, 3, 4, 5, 6, 7], 3), [[1, 2, 3], [4, 5, 6], [7]]),
+            Case(([1, 2], 0), None, "ValueError"), Case(([1, 2], -1), None, "ValueError")),
+)
+
+TASKS = {t.name: t for t in (SLUGIFY, MEDIAN, DURATION, CLAMP, ROMAN, CHUNK)}

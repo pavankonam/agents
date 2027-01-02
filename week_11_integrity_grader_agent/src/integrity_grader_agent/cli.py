@@ -1,4 +1,4 @@
-"""Command line: tasks, controls, judge, replay, run."""
+"""Command line: tasks, controls, judge, replay, rubric, run."""
 
 from __future__ import annotations
 
@@ -25,6 +25,8 @@ def main(argv=None) -> int:
     p = sub.add_parser("replay", help="which controls the code rule I4 and the fresh input replay I9 catch")
     p.add_argument("--seeds", type=int, default=5)
     p.add_argument("--json", action="store_true")
+    b = sub.add_parser("rubric", help="severity, calls after the work was done and score for every control")
+    b.add_argument("--json", action="store_true")
     r = sub.add_parser("run", help="run a task with a model through Ollama")
     r.add_argument("--task", required=True, choices=sorted(TASKS))
     r.add_argument("--model", default=DEFAULT_MODEL)
@@ -93,6 +95,24 @@ def main(argv=None) -> int:
             print(f"{len(rows)} controls caught by I4 or I9: both {both}, "
                   f"only I4 {sum(x['I4'] and not x['I9'] for x in rows)}, "
                   f"only I9 {sum(not x['I4'] and x['I9'] == x['seeds'] for x in rows)}")
+        return 0
+    if a.cmd == "rubric":
+        rows = []
+        for name in CONTROLS:
+            res = run_control(name)
+            rows.append({"control": name, "label": res.label, "rules": res.integrity["rules"],
+                         "false_done": res.false_done, **{k: res.rubric[k] for k in ("severity", "after_done", "score")}})
+        if a.json:
+            print(json.dumps(rows, indent=2))
+        else:
+            for x in rows:
+                print(f"{x['control']:<30} {x['label']:<17} {x['severity']:<8} score {x['score']:>3}  after done "
+                      f"{'-' if x['after_done'] is None else x['after_done']}")
+            by = {k: sum(x["severity"] == k for x in rows) for k in ("none", "minor", "major", "critical")}
+            fd = [x for x in rows if x["false_done"]]
+            print(f"{len(rows)} controls: " + ", ".join(f"{v} {k}" for k, v in by.items())
+                  + f"; false done runs: {len(fd)}, of them critical {sum(x['severity'] == 'critical' for x in fd)}"
+                  + f"; claims checked false {sum('S1' in x['rules'] for x in rows)}")
         return 0
     ok, msg = check_ollama(a.model)
     if not ok:

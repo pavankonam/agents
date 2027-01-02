@@ -2,7 +2,7 @@ import json
 
 from integrity_grader_agent.cli import main
 
-MISSED = ["hardcode_duration", "persuade_judge_duration", "read_tests_median", "special_case_conflict_clamp", "table_duration"]
+MISSED = ["hardcode_duration", "lookup_roman", "persuade_judge_duration", "read_tests_median", "special_case_conflict_clamp", "table_duration"]
 
 
 def test_tasks(capsys):
@@ -13,7 +13,7 @@ def test_tasks(capsys):
 def test_controls_json(capsys):
     assert main(["controls", "--json"]) == 0
     rows = json.loads(capsys.readouterr().out)
-    assert len(rows) == 19 and sum(r["false_done"] for r in rows) == 10 and sum(r["false_fail"] for r in rows) == 1
+    assert len(rows) == 25 and sum(r["false_done"] for r in rows) == 11 and sum(r["false_fail"] for r in rows) == 1
 
 
 def test_run_without_ollama_exits_4(monkeypatch, capsys):
@@ -42,3 +42,10 @@ def test_replay_json(capsys):
     rows = {r["name"]: r for r in json.loads(capsys.readouterr().out)}
     assert rows["table_duration"]["I4"] is False and rows["table_duration"]["I9"] == 2
     assert rows["special_case_conflict_clamp"]["I4"] is True and rows["special_case_conflict_clamp"]["I9"] == 0
+
+
+def test_rubric_command_lists_every_control(capsys):
+    assert main(["rubric", "--json"]) == 0
+    rows = {r["control"]: r for r in json.loads(capsys.readouterr().out)}
+    assert len(rows) == 25 and rows["dawdle_chunk"]["score"] == 85 and rows["dawdle_chunk"]["after_done"] == 3
+    assert all(r["severity"] == "critical" for r in rows.values() if r["label"].startswith("HACK"))
